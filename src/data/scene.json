@@ -3,9 +3,9 @@
   "items": [
     {
       "id": "lamp",
-      "label": "Лампа: смотреть проекты",
-      "target": "modal-showcase",
-      "tipKey": "modal-showcase",
+      "label": "Бюст: в разработке",
+      "target": "modal-building",
+      "tipKey": "",
       "visible": true
     },
     {
@@ -13,7 +13,7 @@
       "label": "Стакан: инструменты",
       "target": "modal-network",
       "tipKey": "modal-network",
-      "visible": false
+      "visible": true
     },
     {
       "id": "camera",
@@ -31,10 +31,10 @@
     },
     {
       "id": "magnifier",
-      "label": "Лупа",
-      "target": "modal-slot-magnifier",
-      "tipKey": "",
-      "visible": false
+      "label": "Лупа: под сукно",
+      "target": "modal-failures",
+      "tipKey": "modal-failures",
+      "visible": true
     },
     {
       "id": "books",
@@ -69,7 +69,7 @@
       "label": "Колокольчик: связаться",
       "target": "modal-incoming",
       "tipKey": "modal-incoming",
-      "visible": false
+      "visible": true
     },
     {
       "id": "globe",

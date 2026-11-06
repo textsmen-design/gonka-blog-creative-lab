@@ -80,7 +80,7 @@ const sceneItems = scene.items
     const slotId = typeof cfg.target === 'string' && cfg.target.startsWith('modal-slot-') ? cfg.target.slice('modal-slot-'.length) : null;
     const slot = slotId ? slotById[slotId] : null;
     const published = !!(slot?.assigned && slot?.project?.status === 'published');
-    const desk = cfg.id === 'notebook' ? { tag: 'НОВОСТЬ ДНЯ', statement: 'Открыть большую книгу' } : (cfg.tipKey ? deskTips[cfg.tipKey] : null);
+    const desk = cfg.id === 'lamp' ? { tag: 'В РАЗРАБОТКЕ', statement: 'Идеи, над которыми я работаю' } : cfg.id === 'notebook' ? { tag: 'НОВОСТЬ ДНЯ', statement: 'Открыть большую книгу' } : (cfg.tipKey ? deskTips[cfg.tipKey] : null);
     return {
       ...geo,
       target: cfg.target,
@@ -438,6 +438,12 @@ const stars = Array.from({ length: 34 }, () => ({
 
   <!-- ВЫДВИЖНЫЕ ПРАВЫЕ ПАНЕЛИ (КРАТКИЕ ФАКТЫ, БЕЗ ВОДЫ И МАРКЕТИНГА) -->
 
+  <aside id="modal-building" class="workbench-drawer" aria-label="В разработке">
+    <div class="drawer-content">
+      <div class="drawer-header"><div class="drawer-header-left"><span class="drawer-tag text-orange">МАСТЕРСКАЯ ИДЕЙ</span></div><div class="drawer-header-actions"><button class="close-drawer-btn" type="button">✕ ПОЛОЖИТЬ НА СТОЛ</button></div></div>
+      <div class="case-body"><div class="case-hero-strip"><div class="status-live">В РАБОТЕ</div><h2 class="case-title">В разработке</h2><p class="case-lead">Здесь появятся проекты и идеи, над которыми я работаю сейчас.</p></div></div>
+    </div>
+  </aside>
   <aside id="modal-news" class="workbench-drawer" aria-label="Новость дня">
     <div class="drawer-content">
       <div class="drawer-header"><div class="drawer-header-left"><span class="drawer-tag text-orange">БОЛЬШАЯ КНИГА</span></div><div class="drawer-header-actions"><button class="close-drawer-btn" type="button">✕ ПОЛОЖИТЬ НА СТОЛ</button></div></div>
@@ -5779,13 +5785,23 @@ const stars = Array.from({ length: 34 }, () => ({
   .dossier-focus.is-shown { opacity:1; transform:translateY(0) scale(1) rotate(0); }
   .dossier-focus strong { font-size:clamp(20px,2vw,30px); }
   .dossier-focus small,.dossier-focus em,.dossier-focus .dossier-card-copy > span { font-size:13px; }
+  /* Physical paper dossiers: actual clickable content remains HTML. */
+  .dossier-card { border:0; border-radius:0; background:transparent url('/scene/dossier-paper.png') center/100% 100% no-repeat; box-shadow:none; padding:clamp(12px,1.3vw,20px) clamp(10px,1.2vw,20px) clamp(16px,1.6vw,24px) clamp(25px,2.7vw,42px); min-height:clamp(120px,13vw,200px); }
+  .dossier-card:hover,.dossier-card:focus-visible { box-shadow:none; filter:drop-shadow(0 12px 10px #160a05b0); }
+  .dossier-card img { width:32%; aspect-ratio:1.1; }
+  .dossier-card-copy { padding-top:2%; }
+  .dossier-focus { padding:32px 30px 38px 65px; }
+  .object-focus { position:fixed; left:5vw; top:50%; width:min(40vw,560px); max-height:56vh; z-index:56; opacity:0; pointer-events:none; transform:translateY(-35%) scale(.76); transition:transform .55s cubic-bezier(.2,.8,.2,1),opacity .4s; filter:drop-shadow(0 20px 18px #000b); }
+  .object-focus .obj-art { position:absolute; inset:0; background-image:url('/scene/cabinet-v2.png'); background-repeat:no-repeat; }
+  .object-focus img { display:block; width:100%; height:100%; position:absolute; inset:0; object-fit:contain; }
+  .object-focus.is-shown { opacity:1; transform:translateY(-50%) scale(1); }
   .cabinet-art { position:fixed; left:3vw; top:50%; width:min(43vw,630px); z-index:56; opacity:0; pointer-events:none; transform:translateY(-43%) scale(.92); transition:opacity .5s ease,transform .65s cubic-bezier(.2,.8,.2,1); background:#d3ad72; padding:12px; box-shadow:0 18px 48px #000a; }
   .cabinet-art img { display:block; width:100%; }
   .cabinet-art-about { clip-path:polygon(2% 2%,98% 1%,99% 5%,98% 96%,95% 99%,3% 98%,1% 94%,2% 5%); border-top:10px solid #c39960; border-bottom:10px solid #a57543; }
   .cabinet-art-system { clip-path:polygon(1% 3%,9% 1%,18% 3%,27% 1%,38% 2%,50% 0,61% 2%,72% 1%,83% 3%,98% 1%,99% 13%,97% 25%,100% 38%,98% 53%,100% 67%,98% 84%,99% 98%,89% 97%,80% 100%,68% 98%,59% 100%,47% 98%,36% 100%,25% 98%,13% 100%,1% 98%,2% 85%,0 73%,2% 59%,0 46%,2% 34%,0 18%); }
   :global(html[data-artifact="about"]) .cabinet-art-about, :global(html[data-artifact="system"]) .cabinet-art-system { opacity:1; transform:translateY(-50%) scale(1); }
-  @media (max-width:900px) { .cabinet-art, .dossier-focus { display:none; } .dossier-card-copy > span,.dossier-card em { display:none; } }
-  @media (prefers-reduced-motion:reduce) { .cabinet-art,.dossier-card { transition:none; } }
+  @media (max-width:900px) { .cabinet-art, .dossier-focus, .object-focus { display:none; } .dossier-card-copy > span,.dossier-card em { display:none; } }
+  @media (prefers-reduced-motion:reduce) { .cabinet-art,.dossier-card,.object-focus { transition:none; } }
 </style>
 
 <style is:global>
@@ -5907,6 +5923,30 @@ const stars = Array.from({ length: 34 }, () => ({
         target.classList.remove('is-expanded');
         target.classList.add('is-open');
         document.documentElement.dataset.artifact = targetId === 'modal-about' ? 'about' : targetId === 'modal-core' ? 'system' : '';
+        // Show the same physical object the visitor selected, without a rectangular backdrop.
+        if (targetId !== 'modal-about' && targetId !== 'modal-core') {
+          const source = document.querySelector<HTMLElement>(`.scene-obj:has([data-scene-target="${targetId}"])`);
+          const art = source?.querySelector<HTMLElement>('.obj-art');
+          if (source && art) {
+            const rect = source.getBoundingClientRect();
+            const focus = document.createElement('div');
+            focus.className = 'object-focus';
+            for (const name of source.getAttributeNames()) if (name.startsWith('data-astro-cid-')) focus.setAttribute(name, '');
+            focus.setAttribute('aria-hidden', 'true');
+            focus.style.aspectRatio = `${Math.max(rect.width, 1)} / ${Math.max(rect.height, 1)}`;
+            const names: Record<string, string> = { lamp: 'bust', books: 'drafts', notebook: 'news', magnifier: 'magnifier', camera: 'camera', compass: 'compass', pencilcup: 'ink', bell: 'stamp', mug: 'mug', globe: 'globe' };
+            const asset = names[source.dataset.obj || ''];
+            if (asset) {
+              const image = document.createElement('img');
+              for (const name of source.getAttributeNames()) if (name.startsWith('data-astro-cid-')) image.setAttribute(name, '');
+              image.src = `/scene/objects/${asset}.png`;
+              image.alt = '';
+              focus.appendChild(image);
+            } else focus.appendChild(art.cloneNode(true));
+            document.body.appendChild(focus);
+            requestAnimationFrame(() => focus.classList.add('is-shown'));
+          }
+        }
         backdrop.classList.add('is-active');
       }
       document.querySelectorAll('.cabinet-nav-item').forEach((item) => {
@@ -5938,6 +5978,7 @@ const stars = Array.from({ length: 34 }, () => ({
 
     function closeAllDrawers() {
       document.querySelector('.dossier-focus')?.remove();
+      document.querySelector('.object-focus')?.remove();
       delete document.documentElement.dataset.artifact;
       drawers.forEach((d) => {
         d.classList.remove('is-open');
@@ -6003,6 +6044,7 @@ const stars = Array.from({ length: 34 }, () => ({
         if (targetId) {
           openDrawer(targetId);
           if (btn.classList.contains('dossier-card')) {
+            document.querySelector('.object-focus')?.remove();
             const focus = btn.cloneNode(true) as HTMLElement;
             focus.classList.add('dossier-focus');
             focus.setAttribute('aria-hidden', 'true');
