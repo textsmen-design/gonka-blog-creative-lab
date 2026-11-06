@@ -31,7 +31,7 @@ const PORT = Number(process.env.ADMIN_PORT || 4310);
 const HOST = '127.0.0.1';
 const MAX_BODY = 1024 * 1024; // 1 МБ
 const MAX_IMPORT = 8 * 1024 * 1024; // пакет импорта: до 8 МБ
-export const API_VERSION = 4; // 4: загрузка изображений, экспорт/импорт, /api/health
+export const API_VERSION = 5; // записи большой книги доступны через API
 const STARTED_AT = new Date().toISOString();
 const MAX_UPLOADS = 300;
 // Публичный адрес за nginx (например https://admin.gonka.blog). Слушаем по-прежнему только 127.0.0.1.
