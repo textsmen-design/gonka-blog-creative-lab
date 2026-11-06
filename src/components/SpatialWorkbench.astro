@@ -5874,6 +5874,31 @@ const stars = Array.from({ length: 34 }, () => ({
   #gk-lightbox .gk-lb-close { position: absolute; z-index: 5; top: 14px; right: 18px; width: 46px; height: 46px; border-radius: 50%; cursor: pointer;
     font: 400 22px/1 'Inter', sans-serif; color: #fde68a; background: rgba(28,22,17,.9); border: 1px solid rgba(245,158,11,.5); }
   #gk-lightbox .gk-lb-close:hover, #gk-lightbox .gk-lb-close:focus-visible { background: #ea580c; color: #fff; outline: none; }
+
+  /* Увеличенный свиток «Сайты / Лендинги» слева, пока справа открыта панель каталога или досье лендинга */
+  body .sites-focus { position: fixed; left: 3vw; top: 50%; z-index: 57; width: min(calc(100vw - 620px - 7vw), 720px);
+    opacity: 0; transform: translateY(-46%) scale(.9); transform-origin: left center;
+    transition: opacity .35s ease, transform .5s cubic-bezier(.2,.8,.2,1); pointer-events: none; }
+  body .sites-focus.is-shown { opacity: 1; transform: translateY(-50%) scale(1); pointer-events: auto; }
+  body .sites-focus.is-instant { transition: none; }
+  body .sites-focus .sites-unrolled-wrapper { position: relative; inset: auto; width: 100%; height: auto; opacity: 1; transform: none;
+    clip-path: none; pointer-events: auto; display: flex; align-items: stretch; filter: drop-shadow(0 22px 40px rgba(0,0,0,.85)); }
+  body .sites-focus .scroll-roll-left, body .sites-focus .scroll-roll-right { width: 20px; }
+  body .sites-focus .scroll-parchment-sheet { padding: 22px 30px 20px; }
+  body .sites-focus .sites-parchment-content { gap: 12px; }
+  body .sites-focus .sites-parchment-tag { font-size: 20px; }
+  body .sites-focus .sites-parchment-badge { font-size: 13px; padding: 4px 10px; }
+  body .sites-focus .sites-screens-strip { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 4px 0; pointer-events: auto; }
+  body .sites-focus .sites-screen-chip { flex: none; width: 100%; border-radius: 6px; border-width: 1.5px; pointer-events: auto; }
+  body .sites-focus .sites-screen-chip:hover, body .sites-focus .sites-screen-chip:focus-visible { transform: translateY(-3px); border-color: #ea580c;
+    box-shadow: 0 8px 18px rgba(0,0,0,.45); }
+  body .sites-focus .sites-screen-chip.is-current { border-color: #ea580c; box-shadow: 0 0 0 3px rgba(234,88,12,.55), 0 8px 18px rgba(0,0,0,.45); }
+  body .sites-focus .sites-screen-chip .chip-label { font-size: 15px; padding: 5px 0; letter-spacing: .02em; }
+  body .sites-focus .sites-parchment-sub { font-size: 17px; cursor: pointer; white-space: normal; }
+  body .sites-focus .sites-parchment-sub:hover, body .sites-focus .sites-parchment-sub:focus-visible { color: #c2410c; outline: none; }
+  body .sites-focus .sites-wax-seal { transform: scale(1.5); }
+  @media (max-width: 1100px) { body .sites-focus { display: none; } }
+  @media (prefers-reduced-motion: reduce) { body .sites-focus { transition: none; } }
 </style>
 
 <script>
@@ -5971,15 +5996,55 @@ const stars = Array.from({ length: 34 }, () => ({
     const closeButtons = document.querySelectorAll('.close-drawer-btn');
     const expandButtons = document.querySelectorAll('.expand-drawer-btn');
 
+    // Свиток «Сайты / Лендинги»: при открытии каталога или досье лендинга слева показываем тот же пергамент в увеличенном виде
+    const sitesScroll = document.querySelector<HTMLElement>('.hotspot-scroll-sites .sites-unrolled-wrapper');
+    const sitesDrawerIds = new Set<string>(['modal-sites']);
+    sitesScroll?.querySelectorAll<HTMLElement>('.sites-screen-chip[data-open-drawer]').forEach((chip) => {
+      const id = chip.getAttribute('data-open-drawer');
+      if (id) sitesDrawerIds.add(id);
+    });
+
+    function showSitesFocus(targetId: string, instant: boolean) {
+      if (!sitesScroll) return;
+      const focus = document.createElement('div');
+      focus.className = instant ? 'sites-focus is-instant' : 'sites-focus';
+      focus.setAttribute('role', 'navigation');
+      focus.setAttribute('aria-label', 'Сайты / Лендинги: выбор проекта');
+      const sheet = sitesScroll.cloneNode(true) as HTMLElement;
+      sheet.removeAttribute('aria-hidden');
+      sheet.querySelectorAll<HTMLElement>('.sites-screen-chip').forEach((chip) => {
+        chip.classList.toggle('is-current', chip.getAttribute('data-open-drawer') === targetId);
+      });
+      const sub = sheet.querySelector<HTMLElement>('.sites-parchment-sub');
+      if (sub) { sub.setAttribute('role', 'button'); sub.setAttribute('tabindex', '0'); sub.dataset.openDrawer = 'modal-sites'; }
+      focus.appendChild(sheet);
+      focus.addEventListener('click', (e) => {
+        const btn = (e.target as HTMLElement).closest<HTMLElement>('[data-open-drawer]');
+        const id = btn?.getAttribute('data-open-drawer');
+        if (!id) return;
+        e.stopPropagation();
+        openDrawer(id);
+      });
+      focus.addEventListener('keydown', (e) => {
+        const btn = (e.target as HTMLElement).closest<HTMLElement>('.sites-parchment-sub[data-open-drawer]');
+        if (btn && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); openDrawer('modal-sites'); }
+      });
+      document.body.appendChild(focus);
+      if (instant) focus.classList.add('is-shown');
+      else requestAnimationFrame(() => focus.classList.add('is-shown'));
+    }
+
     function openDrawer(targetId: string) {
+      const sitesWasShown = !!document.querySelector('.sites-focus');
       closeAllDrawers();
       const target = document.getElementById(targetId);
+      if (target && sitesDrawerIds.has(targetId)) showSitesFocus(targetId, sitesWasShown);
       if (target && backdrop) {
         target.classList.remove('is-expanded');
         target.classList.add('is-open');
         document.documentElement.dataset.artifact = targetId === 'modal-about' ? 'about' : targetId === 'modal-core' ? 'system' : '';
         // Show the same physical object the visitor selected, without a rectangular backdrop.
-        if (targetId !== 'modal-about' && targetId !== 'modal-core') {
+        if (targetId !== 'modal-about' && targetId !== 'modal-core' && !sitesDrawerIds.has(targetId)) {
           const source = targetId === 'modal-book-notes' ? document.querySelector<HTMLElement>('.scene-obj[data-obj="notebook"]') : document.querySelector<HTMLElement>(`.scene-obj:has([data-scene-target="${targetId}"])`);
           const art = source?.querySelector<HTMLElement>('.obj-art');
           if (source && art) {
@@ -6034,6 +6099,7 @@ const stars = Array.from({ length: 34 }, () => ({
     function closeAllDrawers() {
       document.querySelector('.dossier-focus')?.remove();
       document.querySelector('.object-focus')?.remove();
+      document.querySelector('.sites-focus')?.remove();
       delete document.documentElement.dataset.artifact;
       drawers.forEach((d) => {
         d.classList.remove('is-open');
