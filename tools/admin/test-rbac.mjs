@@ -140,6 +140,38 @@ try {
   const publish = await request('POST', '/api/publish', { bearer: token });
   check('agent не может publish → 403', publish.status === 403, `status=${publish.status}`);
 
+  const preflightNoPublish = await request('GET', '/api/preflight', { bearer: token });
+  check('agent без publish не читает preflight → 403', preflightNoPublish.status === 403, `status=${preflightNoPublish.status}`);
+
+  const grantPublish = await request('PATCH', `/api/users/${prometheus.id}`, {
+    cookie: adminCookie,
+    body: { permissions: ['read', 'write', 'publish'] },
+  });
+  check('выдача publish пользователю → 200', grantPublish.status === 200, JSON.stringify(grantPublish.body));
+
+  const pubTokenRes = await request('POST', `/api/users/${prometheus.id}/tokens`, {
+    cookie: adminCookie,
+    body: { name: 'publish-scoped', allowedSections: ['landings'], permissions: ['read', 'write', 'publish'] },
+  });
+  check('создание токена с publish → 201', pubTokenRes.status === 201 && typeof pubTokenRes.body?.raw === 'string', JSON.stringify(pubTokenRes.body));
+  const pubToken = pubTokenRes.body?.raw;
+  const pubTokenId = pubTokenRes.body?.token?.id;
+
+  const preflight = await request('GET', '/api/preflight', { bearer: pubToken });
+  check('agent с publish читает preflight → 200', preflight.status === 200, JSON.stringify(preflight.body));
+  check('preflight содержит точку отката и релиз',
+    typeof preflight.body?.mode === 'string' && ('currentRelease' in (preflight.body || {})) && ('rollbackTarget' in (preflight.body || {})));
+  check('preflight видит неопубликованные изменения', Number(preflight.body?.pendingCount) >= 1, `pending=${preflight.body?.pendingCount}`);
+  check('preflight помечает свои изменения mine=true',
+    Array.isArray(preflight.body?.pendingChanges) && preflight.body.pendingChanges.every((x) => x.mine === true),
+    JSON.stringify(preflight.body?.pendingChanges));
+
+  const releasesWithPublish = await request('GET', '/api/releases', { bearer: pubToken });
+  check('agent с publish не читает список релизов → 403', releasesWithPublish.status === 403, `status=${releasesWithPublish.status}`);
+
+  const revokePub = await request('DELETE', `/api/tokens/${pubTokenId}`, { cookie: adminCookie });
+  check('отзыв токена с publish → 200', revokePub.status === 200, JSON.stringify(revokePub.body));
+
   const users = await request('GET', '/api/users', { bearer: token });
   check('agent не может управлять пользователями → 403', users.status === 403, `status=${users.status}`);
 

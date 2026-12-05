@@ -53,3 +53,12 @@
 - В main worktree `site-preview` изменения ещё не смержены; там лежат только правки документов без пароля.
 - `users.json` и `.password-hash` не коммитить.
 - Публикация (`/api/publish`) запускает сборку на сервере и публикует весь сайт. Прометею право `publish` выдано по решению владельца; он может менять только `news` и `videos`, но публикация глобальная.
+
+## API v9: read-only preflight для агентов
+
+`GET /api/preflight` требует право `publish` и возвращает: `currentRelease`, `rollbackTarget`,
+`pendingChanges` (с `mine: true|false`), `foreignCount`, `safeToPublish`.
+Агент больше не должен ждать подтверждения оператора или доступа к `/api/releases`.
+
+Хелпер Прометея: `tools/agent/gonka_post.py` (`--preflight`, `--allow-foreign`).
+Перед публикацией он сам вызывает preflight и блокируется, если есть чужие неопубликованные изменения.

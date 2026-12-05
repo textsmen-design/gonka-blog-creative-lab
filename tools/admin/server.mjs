@@ -38,7 +38,7 @@ const PORT = Number(process.env.ADMIN_PORT || 4310);
 const HOST = '127.0.0.1';
 const MAX_BODY = 1024 * 1024; // 1 МБ
 const MAX_IMPORT = 8 * 1024 * 1024; // пакет импорта: до 8 МБ
-export const API_VERSION = 8; // multi-user RBAC и scoped-токены
+export const API_VERSION = 9; // + read-only /api/preflight для агентов с правом публикации
 const STARTED_AT = new Date().toISOString();
 const MAX_UPLOADS = 300;
 // Публичный адрес за nginx (например https://admin.gonka.blog). Слушаем по-прежнему только 127.0.0.1.
@@ -301,6 +301,20 @@ function audit(req, action, file, fromSha, toSha) {
     actorType: p.kind,
     tokenId: p.tokenId || '',
   } : {});
+}
+
+function readAuditEntries(limit = 5000) {
+  try {
+    const raw = fs.readFileSync(paths().audit, 'utf8');
+    const out = [];
+    for (const line of raw.split('\n').slice(-limit)) {
+      if (!line.trim()) continue;
+      try { out.push(JSON.parse(line)); } catch { /* битая строка — пропускаем */ }
+    }
+    return out;
+  } catch {
+    return [];
+  }
 }
 
 function hostOk(req) { return true; }
@@ -830,6 +844,53 @@ async function handleApi(req, res, url) {
     resetFails(ip);
     if (!requirePermission(req, res, null, 'history')) return;
     return send(res, 200, { mode: releaseMode() ? 'releases' : 'local', ...listReleases() });
+  }
+
+  // Read-only сводка для агента с правом публикации: активный релиз, точка отката,
+  // неопубликованные изменения (свои/чужие). Ничего не меняет.
+  if (req.method === 'GET' && url.pathname === '/api/preflight') {
+    if (rateLimited(ip)) return send(res, 429, { error: 'слишком много попыток, подождите' });
+    if (!authOk(req)) { registerFail(ip); return send(res, 401, { error: 'нет доступа' }); }
+    resetFails(ip);
+    const p = requirePermission(req, res, null, 'publish');
+    if (!p) return;
+    const { releases, current } = listReleases();
+    const entries = readAuditEntries();
+    let lastPublish = null;
+    for (let i = entries.length - 1; i >= 0; i -= 1) {
+      if (entries[i].action === 'publish') { lastPublish = entries[i]; break; }
+    }
+    const since = lastPublish ? String(lastPublish.ts) : '';
+    const CHANGE_ACTIONS = new Set(['save', 'restore', 'import', 'upload', 'news-upload']);
+    const pending = entries
+      .filter((e) => CHANGE_ACTIONS.has(e.action) && (!since || String(e.ts) > since))
+      .map((e) => ({
+        ts: e.ts,
+        action: e.action,
+        file: e.file || '',
+        actor: e.actorName || '',
+        actorId: e.actorId || '',
+        mine: Boolean(e.actorId) && e.actorId === p.id,
+      }));
+    const foreign = pending.filter((x) => !x.mine);
+    const idx = releases.indexOf(current);
+    const rollbackTarget = idx > 0 ? releases[idx - 1] : (releases.length > 1 ? releases[releases.length - 2] : null);
+    return send(res, 200, {
+      ok: true,
+      mode: releaseMode() ? 'releases' : 'local',
+      currentRelease: current,
+      releases,
+      releasesCount: releases.length,
+      rollbackTarget,
+      lastPublish: lastPublish
+        ? { ts: lastPublish.ts, toSha: lastPublish.toSha || '', actor: lastPublish.actorName || '' }
+        : null,
+      pendingChanges: pending,
+      pendingCount: pending.length,
+      foreignCount: foreign.length,
+      safeToPublish: foreign.length === 0,
+      checkedAt: new Date().toISOString(),
+    });
   }
 
   if (req.method === 'POST' && url.pathname === '/api/rollback') {
