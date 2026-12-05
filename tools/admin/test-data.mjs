@@ -13,6 +13,8 @@ fs.mkdirSync(path.join(tmp, 'data'));
 for (const f of fs.readdirSync(path.join(ROOT, 'src', 'data')).filter((x) => x.endsWith('.json'))) fs.copyFileSync(path.join(ROOT, 'src', 'data', f), path.join(tmp, 'data', f));
 process.env.ADMIN_DATA_DIR = path.join(tmp, 'data');
 process.env.ADMIN_AUDIT_FILE = path.join(tmp, 'audit.log');
+process.env.ADMIN_USERS_FILE = path.join(tmp, 'users.json');
+process.env.ADMIN_LEGACY_TOKEN = '1';
 process.env.ADMIN_TOKEN = 'test-token-0123456789abcdef-isolated';
 process.env.ADMIN_PORT = '4337';
 

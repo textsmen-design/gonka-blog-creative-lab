@@ -13,7 +13,7 @@ fs.mkdirSync(path.join(tmp, 'data'));
 for (const f of fs.readdirSync(path.join(ROOT, 'src', 'data')).filter((x) => x.endsWith('.json'))) fs.copyFileSync(path.join(ROOT, 'src', 'data', f), path.join(tmp, 'data', f));
 const realProjectsBefore = fs.readFileSync(path.join(ROOT, 'src/data/projects.json'), 'utf8');
 const TOKEN = 'test-token-0123456789abcdef-projects';
-process.env.ADMIN_DATA_DIR = path.join(tmp, 'data'); process.env.ADMIN_AUDIT_FILE = path.join(tmp, 'audit.log'); process.env.ADMIN_TOKEN = TOKEN; process.env.ADMIN_PORT = '4339';
+process.env.ADMIN_DATA_DIR = path.join(tmp, 'data'); process.env.ADMIN_AUDIT_FILE = path.join(tmp, 'audit.log'); process.env.ADMIN_USERS_FILE = path.join(tmp, 'users.json'); process.env.ADMIN_LEGACY_TOKEN = '1'; process.env.ADMIN_TOKEN = TOKEN; process.env.ADMIN_PORT = '4339';
 
 const ops = await import('./lib/project-ops.mjs');
 const { validateFile } = await import('./validate.mjs');

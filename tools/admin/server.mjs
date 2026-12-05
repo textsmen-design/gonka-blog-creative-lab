@@ -25,13 +25,20 @@ import {
   releaseMode, config as releaseConfig, newReleaseName, releasePath, listReleases,
   activate, prune, rollback, commitContent, clientIp,
 } from './release.mjs';
+import {
+  STORE_FILE, SECTIONS, SECTION_IDS, DATA_FILES, PERMISSIONS, ROLES, PROJECT_GROUPS,
+  ensureStore, findUser, findUserByUsername, verifyPasswordHash, createUser, updateUser,
+  setUserPassword, deleteUser, createToken, revokeToken, findTokenByRaw, touchToken,
+  publicUser, publicToken, principalFromUser, principalFromToken, can, canReadFile,
+  canWriteFile, visibleData, authorizeFileSave, allowedSectionsFor,
+} from './rbac.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.ADMIN_PORT || 4310);
 const HOST = '127.0.0.1';
 const MAX_BODY = 1024 * 1024; // 1 МБ
 const MAX_IMPORT = 8 * 1024 * 1024; // пакет импорта: до 8 МБ
-export const API_VERSION = 7; // записи большой книги доступны через API
+export const API_VERSION = 8; // multi-user RBAC и scoped-токены
 const STARTED_AT = new Date().toISOString();
 const MAX_UPLOADS = 300;
 // Публичный адрес за nginx (например https://admin.gonka.blog). Слушаем по-прежнему только 127.0.0.1.
@@ -76,6 +83,15 @@ function writeHash(password) {
   fs.renameSync(tmp, HASH_FILE);
 }
 
+// Пользователи и токены. Первый запуск переносит старый одиночный пароль в
+// учётную запись admin, чтобы существующий вход не сломался.
+let USER_STORE = ensureStore({
+  legacyHash: currentHash(),
+  legacyUsername: process.env.ADMIN_BOOTSTRAP_USERNAME || 'admin',
+});
+function users() { return USER_STORE; }
+function reloadUsers() { USER_STORE = ensureStore({ legacyHash: currentHash(), legacyUsername: process.env.ADMIN_BOOTSTRAP_USERNAME || 'admin' }); return USER_STORE; }
+
 function tokenMatches(provided) {
   if (typeof provided !== 'string' || provided.length === 0) return false;
   
@@ -104,12 +120,17 @@ function tokenMatches(provided) {
 
 // --- SESSIONS ---
 const SESSIONS = new Map();
-function createSession() {
+function createSession(userId, authMethod = 'password') {
   const sid = crypto.randomBytes(32).toString('hex');
-  SESSIONS.set(sid, { expires: Date.now() + 24 * 3600 * 1000 });
+  SESSIONS.set(sid, {
+    userId,
+    authMethod,
+    createdAt: Date.now(),
+    expires: Date.now() + 24 * 3600 * 1000,
+  });
   return sid;
 }
-function getSession(req) {
+function getSessionSid(req) {
   const list = req.headers.cookie;
   if (!list) return null;
   const sid = list.split(';').map(c=>c.trim()).find(c=>c.startsWith('admin_session='))?.substring(14);
@@ -118,6 +139,71 @@ function getSession(req) {
   if (!session || session.expires < Date.now()) { SESSIONS.delete(sid); return null; }
   session.expires = Date.now() + 24 * 3600 * 1000;
   return sid;
+}
+function getSession(req) {
+  const sid = getSessionSid(req);
+  if (!sid) return null;
+  const session = SESSIONS.get(sid);
+  const user = session ? findUser(users(), session.userId) : null;
+  if (!user || user.status !== 'active') { SESSIONS.delete(sid); return null; }
+  return { sid, user, session };
+}
+function destroySession(sid) { if (sid) SESSIONS.delete(sid); }
+function destroyUserSessions(userId) {
+  for (const [sid, s] of SESSIONS) if (s.userId === userId) SESSIONS.delete(sid);
+}
+
+function legacyTokenOk(provided) {
+  if (process.env.ADMIN_LEGACY_TOKEN !== '1') return false;
+  if (!process.env.ADMIN_TOKEN && !TOKEN) return false;
+  if (typeof provided !== 'string' || !provided) return false;
+  const expected = process.env.ADMIN_TOKEN || TOKEN;
+  const a = crypto.createHash('sha256').update(provided).digest();
+  const b = crypto.createHash('sha256').update(expected).digest();
+  return crypto.timingSafeEqual(a, b);
+}
+
+function authenticate(req) {
+  const session = getSession(req);
+  if (session) return principalFromUser(session.user);
+
+  const bearer = req.headers['authorization'];
+  if (typeof bearer === 'string' && bearer.startsWith('Bearer ')) {
+    const raw = bearer.slice(7).trim();
+    const token = findTokenByRaw(users(), raw);
+    if (token) {
+      const user = findUser(users(), token.subjectId);
+      if (user && user.status === 'active') {
+        touchToken(users(), token);
+        return principalFromToken(user, token);
+      }
+    }
+    if (legacyTokenOk(raw)) {
+      return {
+        kind: 'legacy', id: 'legacy', username: 'legacy-token', displayName: 'Legacy token',
+        type: 'agent', role: 'admin', status: 'active', allowedSections: ['*'], permissions: ['*'],
+      };
+    }
+  }
+
+  const x = req.headers['x-admin-token'];
+  if (typeof x === 'string' && x) {
+    const token = findTokenByRaw(users(), x.trim());
+    if (token) {
+      const user = findUser(users(), token.subjectId);
+      if (user && user.status === 'active') {
+        touchToken(users(), token);
+        return principalFromToken(user, token);
+      }
+    }
+    if (legacyTokenOk(x.trim())) {
+      return {
+        kind: 'legacy', id: 'legacy', username: 'legacy-token', displayName: 'Legacy token',
+        type: 'agent', role: 'admin', status: 'active', allowedSections: ['*'], permissions: ['*'],
+      };
+    }
+  }
+  return null;
 }
 
 const attempts = new Map(); // ip -> {fails, blockedUntil}
@@ -194,13 +280,27 @@ function readBody(req, limit = MAX_BODY) {
 }
 
 function authOk(req) {
-  if (getSession(req)) return true;
-  // X-Admin-Token fallback
-  const x = req.headers['x-admin-token'];
-  if (typeof x === 'string' && x) return tokenMatches(x.trim());
-  const h = req.headers['authorization'];
-  if (!h || !h.startsWith('Bearer ')) return false;
-  return tokenMatches(h.slice(7).trim());
+  return !!req.__principal;
+}
+
+function requirePermission(req, res, section, action) {
+  const p = req.__principal;
+  if (!p) { send(res, 401, { error: 'нет доступа' }); return null; }
+  if (!can(p, section, action)) {
+    send(res, 403, { error: `нет прав: ${action}${section ? ' / ' + section : ''}` });
+    return null;
+  }
+  return p;
+}
+
+function audit(req, action, file, fromSha, toSha) {
+  const p = req.__principal;
+  appendAudit(action, file, fromSha, toSha, p ? {
+    actorId: p.id,
+    actorName: p.username,
+    actorType: p.kind,
+    tokenId: p.tokenId || '',
+  } : {});
 }
 
 function hostOk(req) { return true; }
@@ -238,21 +338,36 @@ function validateWithBindings(file, data) {
 
 async function handleApi(req, res, url) {
   const ip = clientIp(req);
+  req.__principal = authenticate(req);
 
   if (req.method === 'POST' && url.pathname === '/api/login') {
     if (rateLimited(ip)) return send(res, 429, { error: 'слишком много попыток' });
     try {
       const raw = await readBody(req);
-      const { password } = JSON.parse(raw.toString('utf8'));
-      if (tokenMatches(password)) {
+      const { username, password } = JSON.parse(raw.toString('utf8'));
+      const store = users();
+      let user = username ? findUserByUsername(store, username) : null;
+      // Обратная совместимость: старый вход одним паролем. Если логин не указан,
+      // пробуем единственного активного администратора.
+      if (!user && !username) {
+        const admins = store.users.filter((u) => u.type === 'human' && u.status === 'active' && u.role === 'admin');
+        if (admins.length === 1) user = admins[0];
+      }
+      if (user && user.type === 'human' && user.status === 'active' && verifyPasswordHash(user.passwordHash, password)) {
         resetFails(ip);
-        const sid = createSession();
-        return send(res, 200, { ok: true }, {
+        const sid = createSession(user.id, 'password');
+        audit(req, 'login', user.id, '', '');
+        return send(res, 200, {
+          ok: true,
+          user: publicUser(user),
+          sections: user.allowedSections,
+          permissions: user.permissions,
+        }, {
           'Set-Cookie': `admin_session=${sid}; HttpOnly; Secure; Path=/; SameSite=Strict; Max-Age=86400`
         });
       }
       registerFail(ip);
-      return send(res, 401, { error: 'Неверный пароль' });
+      return send(res, 401, { error: 'Неверный логин или пароль' });
     } catch(e) {
       return send(res, 400, { error: 'Bad request' });
     }
@@ -261,11 +376,16 @@ async function handleApi(req, res, url) {
   if (req.method === 'POST' && url.pathname === '/api/change-password') {
     if (!originOk(req)) return send(res, 403, { error: 'запрос с чужого источника' });
     if (rateLimited(ip)) return send(res, 429, { error: 'слишком много попыток, подождите минуту' });
+    const p = req.__principal;
+    if (!p || p.kind !== 'session' || p.type !== 'human') {
+      return send(res, 403, { error: 'смена пароля доступна только человеку в активной сессии' });
+    }
     try {
       const raw = await readBody(req, 4096);
       const { current, next } = JSON.parse(raw.toString('utf8'));
       if (typeof current !== 'string' || typeof next !== 'string') return send(res, 400, { error: 'Bad request' });
-      if (!tokenMatches(current)) {
+      const user = findUser(users(), p.id);
+      if (!user || !verifyPasswordHash(user.passwordHash, current)) {
         registerFail(ip);
         return send(res, 401, { error: 'Текущий пароль указан неверно' });
       }
@@ -273,9 +393,9 @@ async function handleApi(req, res, url) {
       if (next.length > 200) return send(res, 400, { error: 'Новый пароль слишком длинный' });
       if (next === current) return send(res, 400, { error: 'Новый пароль совпадает с текущим' });
       resetFails(ip);
-      writeHash(next);
-      SESSIONS.clear(); // все активные входы завершаются
-      appendAudit('password-change', '', '', '');
+      setUserPassword(users(), user.id, next, user.id);
+      destroyUserSessions(user.id);
+      audit(req, 'password-change', user.id, '', '');
       return send(res, 200, { ok: true }, {
         'Set-Cookie': 'admin_session=; HttpOnly; Secure; Path=/; SameSite=Strict; Max-Age=0'
       });
@@ -285,14 +405,39 @@ async function handleApi(req, res, url) {
   }
 
   if (req.method === 'POST' && url.pathname === '/api/logout') {
+    const session = getSession(req);
+    if (session) destroySession(session.sid);
     return send(res, 200, { ok: true }, {
       'Set-Cookie': `admin_session=; HttpOnly; Secure; Path=/; SameSite=Strict; Max-Age=0`
     });
   }
 
   if (req.method === 'GET' && url.pathname === '/api/session') {
-    if (getSession(req)) return send(res, 200, { ok: true });
-    return send(res, 401, { ok: false });
+    const session = getSession(req);
+    if (!session) return send(res, 401, { ok: false });
+    return send(res, 200, {
+      ok: true,
+      user: publicUser(session.user),
+      sections: allowedSectionsFor(req.__principal),
+      permissions: req.__principal.permissions,
+    });
+  }
+
+  if (req.method === 'GET' && url.pathname === '/api/me') {
+    const p = req.__principal;
+    if (!p) return send(res, 401, { ok: false });
+    return send(res, 200, {
+      ok: true,
+      user: {
+        id: p.id, username: p.username, displayName: p.displayName,
+        type: p.type, role: p.role, kind: p.kind, tokenId: p.tokenId || null,
+      },
+      sections: allowedSectionsFor(p),
+      permissions: p.permissions,
+      sectionCatalog: SECTIONS,
+      permissionCatalog: PERMISSIONS,
+      roleCatalog: ROLES,
+    });
   }
 
 
@@ -300,12 +445,118 @@ async function handleApi(req, res, url) {
     return send(res, 403, { error: 'запрос не с localhost' });
   }
 
+  // ---- пользователи и scoped-токены (только admin) ----
+  const userMatch = url.pathname.match(/^\/api\/users\/([^/]+)$/);
+  const userPasswordMatch = url.pathname.match(/^\/api\/users\/([^/]+)\/password$/);
+  const userTokensMatch = url.pathname.match(/^\/api\/users\/([^/]+)\/tokens$/);
+  const tokenMatch = url.pathname.match(/^\/api\/tokens\/([^/]+)$/);
+
+  if (url.pathname === '/api/users' || userMatch || userPasswordMatch || userTokensMatch || tokenMatch) {
+    const p = req.__principal;
+    if (!p) return send(res, 401, { error: 'нет доступа' });
+    if (p.kind === 'token' || p.role !== 'admin') {
+      return send(res, 403, { error: 'управление пользователями доступно только администратору' });
+    }
+
+    try {
+      if (req.method === 'GET' && url.pathname === '/api/users') {
+        return send(res, 200, {
+          users: users().users.map(publicUser),
+          tokens: users().tokens.map(publicToken),
+          sectionCatalog: SECTIONS,
+          permissionCatalog: PERMISSIONS,
+          roleCatalog: ROLES,
+          projectGroups: PROJECT_GROUPS,
+        });
+      }
+
+      if (req.method === 'POST' && url.pathname === '/api/users') {
+        const body = JSON.parse((await readBody(req)).toString('utf8'));
+        const user = createUser(users(), body, p.id);
+        audit(req, 'user-create', user.id, '', '');
+        return send(res, 201, { ok: true, user: publicUser(user) });
+      }
+
+      if (req.method === 'PATCH' && userMatch) {
+        const body = JSON.parse((await readBody(req)).toString('utf8'));
+        const target = findUser(users(), userMatch[1]);
+        if (!target) return send(res, 404, { error: 'пользователь не найден' });
+        if (target.id === p.id && body.status === 'disabled') return send(res, 400, { error: 'нельзя отключить самого себя' });
+        const nextRole = body.role === undefined ? target.role : body.role;
+        const nextStatus = body.status === undefined ? target.status : body.status;
+        if (target.role === 'admin' && (nextRole !== 'admin' || nextStatus !== 'active')) {
+          const admins = users().users.filter((u) => u.role === 'admin' && u.status === 'active');
+          if (admins.length <= 1) return send(res, 400, { error: 'нельзя оставить систему без активного администратора' });
+        }
+        const user = updateUser(users(), target.id, body, p.id);
+        if (user.status === 'disabled') destroyUserSessions(user.id);
+        audit(req, 'user-update', user.id, '', '');
+        return send(res, 200, { ok: true, user: publicUser(user) });
+      }
+
+      if (req.method === 'DELETE' && userMatch) {
+        const id = userMatch[1];
+        if (id === p.id) return send(res, 400, { error: 'нельзя удалить самого себя' });
+        const target = findUser(users(), id);
+        if (!target) return send(res, 404, { error: 'пользователь не найден' });
+        const admins = users().users.filter((u) => u.role === 'admin' && u.status === 'active');
+        if (target.role === 'admin' && admins.length <= 1) return send(res, 400, { error: 'нельзя удалить последнего администратора' });
+        deleteUser(users(), id);
+        destroyUserSessions(id);
+        audit(req, 'user-delete', id, '', '');
+        return send(res, 200, { ok: true });
+      }
+
+      if (req.method === 'POST' && userPasswordMatch) {
+        const body = JSON.parse((await readBody(req)).toString('utf8'));
+        const user = setUserPassword(users(), userPasswordMatch[1], body.password, p.id);
+        if (!user) return send(res, 404, { error: 'пользователь не найден' });
+        destroyUserSessions(user.id);
+        audit(req, 'user-password-reset', user.id, '', '');
+        return send(res, 200, { ok: true });
+      }
+
+      if (req.method === 'GET' && userTokensMatch) {
+        if (!findUser(users(), userTokensMatch[1])) return send(res, 404, { error: 'пользователь не найден' });
+        const list = users().tokens.filter((t) => t.subjectId === userTokensMatch[1]).map(publicToken);
+        return send(res, 200, { tokens: list });
+      }
+
+      if (req.method === 'POST' && userTokensMatch) {
+        const body = JSON.parse((await readBody(req)).toString('utf8'));
+        const result = createToken(users(), {
+          subjectId: userTokensMatch[1],
+          name: body.name,
+          allowedSections: body.allowedSections,
+          permissions: body.permissions,
+          expiresAt: body.expiresAt || null,
+        }, p.id);
+        audit(req, 'token-create', result.token.id, '', '');
+        return send(res, 201, { ok: true, token: publicToken(result.token), raw: result.raw });
+      }
+
+      if (req.method === 'DELETE' && tokenMatch) {
+        if (!revokeToken(users(), tokenMatch[1])) return send(res, 404, { error: 'токен не найден' });
+        audit(req, 'token-revoke', tokenMatch[1], '', '');
+        return send(res, 200, { ok: true });
+      }
+
+      return send(res, 405, { error: 'метод не поддерживается' });
+    } catch (e) {
+      return send(res, 400, { error: e.message });
+    }
+  }
+
   if (req.method === 'GET' && url.pathname === '/api/data') {
     if (rateLimited(ip)) return send(res, 429, { error: 'слишком много попыток, подождите' });
-    if (!authOk(req)) { registerFail(ip); return send(res, 401, { error: 'нет токена' }); }
+    if (!authOk(req)) { registerFail(ip); return send(res, 401, { error: 'нет доступа' }); }
     resetFails(ip);
+    const p = req.__principal;
+    if (!DATA_FILES.some((f) => canReadFile(p, f))) return send(res, 403, { error: 'нет прав на чтение данных' });
     try {
-      return send(res, 200, { data: readAll(), etags: allEtags(), files: FILE_NAMES });
+      const data = visibleData(p, readAll());
+      const etags = Object.fromEntries(Object.keys(data).map((n) => [n, etagOf(n)]));
+      return send(res, 200, { data, etags, files: Object.keys(data), user: publicUser(findUser(users(), p.id)) });
     } catch (e) {
       return send(res, 500, { error: 'данные не читаются: ' + e.message });
     }
@@ -313,8 +564,9 @@ async function handleApi(req, res, url) {
 
   if (req.method === 'GET' && url.pathname === '/api/backups') {
     if (rateLimited(ip)) return send(res, 429, { error: 'слишком много попыток, подождите' });
-    if (!authOk(req)) { registerFail(ip); return send(res, 401, { error: 'нет токена' }); }
+    if (!authOk(req)) { registerFail(ip); return send(res, 401, { error: 'нет доступа' }); }
     resetFails(ip);
+    if (!requirePermission(req, res, null, 'history')) return;
     return send(res, 200, { backups: listBackups() });
   }
 
@@ -342,15 +594,20 @@ async function handleApi(req, res, url) {
         if (!data || typeof data !== 'object' || Array.isArray(data)) {
           return send(res, 400, { error: 'data должен быть объектом' });
         }
+        const p = req.__principal;
+        const all = readAll();
+        const authorized = authorizeFileSave(p, file, all[file], data);
+        if (!authorized.ok) return send(res, 403, { error: authorized.error });
+        const next = authorized.data;
         if (file === 'site') {
-          normalizeSiteData(data);
+          normalizeSiteData(next);
         }
-        const v = validateWithBindings(file, data);
+        const v = validateWithBindings(file, next);
         if (v.errors.length) return send(res, 422, { errors: v.errors, warnings: v.warnings });
 
         // Защита от случайной потери: проект можно убрать из projects.json только из архива
         if (file === 'projects') {
-          const lost = findUnarchivedRemovals(readAll().projects, data).filter(x => !["ai-creative-bot", "video-test-1", "video-test-2"].includes(x.id));
+          const lost = findUnarchivedRemovals(all.projects, next).filter(x => !["ai-creative-bot", "video-test-1", "video-test-2"].includes(x.id));
           if (lost.length) {
             return send(res, 422, { errors: lost.map((x) => ({ path: `${x.group}.${x.id}`, message: `проект «${x.name || x.id}» удалён без архивации — сначала переведите его в архив` })), warnings: v.warnings });
           }
@@ -360,8 +617,8 @@ async function handleApi(req, res, url) {
           const current = etagOf(file);
           if (ifMatch !== current) throw new EtagMismatchError();
           const backup = createBackup(file);
-          const { fromSha, toSha } = atomicWriteJSON(file, data);
-          appendAudit('save', file, fromSha, toSha);
+          const { fromSha, toSha } = atomicWriteJSON(file, next);
+          audit(req, 'save', file, fromSha, toSha);
           return { etag: toSha, backup };
         });
         return send(res, 200, { ok: true, etag: outcome.etag, backup: outcome.backup, warnings: v.warnings });
@@ -372,6 +629,8 @@ async function handleApi(req, res, url) {
       if (typeof name !== 'string') return send(res, 400, { error: 'нет name' });
       const file = name.split('.')[0];
       if (!FILE_NAMES.includes(file)) return send(res, 404, { error: 'неизвестный файл' });
+      if (!requirePermission(req, res, null, 'restore')) return;
+      if (!canWriteFile(req.__principal, file)) return send(res, 403, { error: 'нет прав на восстановление этого раздела' });
       let restored;
       try {
         restored = readBackupJSON(name);
@@ -388,7 +647,7 @@ async function handleApi(req, res, url) {
         if (ifMatch && ifMatch !== current) throw new EtagMismatchError();
         createBackup(file); // откат текущего состояния перед восстановлением
         const { fromSha, toSha } = atomicWriteJSON(file, restored);
-        appendAudit('restore', file, fromSha, toSha);
+        audit(req, 'restore', file, fromSha, toSha);
         return { etag: toSha };
       });
       return send(res, 200, { ok: true, etag: outcome.etag, warnings: v.warnings });
@@ -412,8 +671,9 @@ async function handleApi(req, res, url) {
   // ---- список загруженных изображений (public/previews) ----
   if (req.method === 'GET' && url.pathname === '/api/media') {
     if (rateLimited(ip)) return send(res, 429, { error: 'слишком много попыток, подождите' });
-    if (!authOk(req)) { registerFail(ip); return send(res, 401, { error: 'нет токена' }); }
+    if (!authOk(req)) { registerFail(ip); return send(res, 401, { error: 'нет доступа' }); }
     resetFails(ip);
+    if (!requirePermission(req, res, 'media', 'read')) return;
     const dir = path.join(paths().publicDir, 'previews');
     let files = [];
     try {
@@ -428,8 +688,9 @@ async function handleApi(req, res, url) {
   // ---- загрузка изображения: тело = байты файла; тип проверяется по СОДЕРЖИМОЮ ----
   if (req.method === 'POST' && url.pathname === '/api/upload') {
     if (rateLimited(ip)) return send(res, 429, { error: 'слишком много попыток, подождите' });
-    if (!authOk(req)) { registerFail(ip); return send(res, 401, { error: 'нет токена' }); }
+    if (!authOk(req)) { registerFail(ip); return send(res, 401, { error: 'нет доступа' }); }
     resetFails(ip);
+    if (!requirePermission(req, res, 'media', 'write')) return;
     let buf;
     try { buf = await readBody(req, MAX_BYTES + 1024); }
     catch (e) { return send(res, e.code === 'toolarge' ? 413 : 400, { error: e.code === 'toolarge' ? 'файл больше 2 МБ' : 'не удалось прочитать запрос' }); }
@@ -451,7 +712,7 @@ async function handleApi(req, res, url) {
     } catch (e) {
       return send(res, 500, { ok: false, error: 'не удалось сохранить файл' });
     } finally { try { fs.unlinkSync(tmp); } catch { /* нет файла */ } }
-    appendAudit('upload', name, '', crypto.createHash('sha256').update(r.data).digest('hex'));
+    audit(req, 'upload', name, '', crypto.createHash('sha256').update(r.data).digest('hex'));
     return send(res, 200, { ok: true, path: '/previews/' + name, name, width: r.width, height: r.height, bytes: r.data.length, originalBytes: buf.length, cleaned: r.data.length !== buf.length });
   }
 
@@ -460,6 +721,7 @@ async function handleApi(req, res, url) {
     if (rateLimited(ip)) return send(res, 429, { error: 'слишком много попыток' });
     if (!authOk(req)) { registerFail(ip); return send(res, 401, { error: 'нет доступа' }); }
     resetFails(ip);
+    if (!requirePermission(req, res, 'news', 'write')) return;
     const limit = 25 * 1024 * 1024;
     let buf;
     try { buf = await readBody(req, limit); }
@@ -478,20 +740,21 @@ async function handleApi(req, res, url) {
     const name = `news-${crypto.randomBytes(12).toString('hex')}.${ext}`;
     try { fs.writeFileSync(path.join(dir, name), data, { mode: 0o644, flag: 'wx' }); }
     catch { return send(res, 500, { error: 'не удалось сохранить файл' }); }
-    appendAudit('news-upload', name, '', crypto.createHash('sha256').update(data).digest('hex'));
+    audit(req, 'news-upload', name, '', crypto.createHash('sha256').update(data).digest('hex'));
     return send(res, 200, { ok: true, path: '/news-media/' + name, bytes: data.length });
   }
 
   // ---- экспорт всех данных контента одним файлом ----
   if (req.method === 'GET' && url.pathname === '/api/export') {
     if (rateLimited(ip)) return send(res, 429, { error: 'слишком много попыток, подождите' });
-    if (!authOk(req)) { registerFail(ip); return send(res, 401, { error: 'нет токена' }); }
+    if (!authOk(req)) { registerFail(ip); return send(res, 401, { error: 'нет доступа' }); }
     resetFails(ip);
-    const data = readAll();
+    if (!requirePermission(req, res, null, 'export')) return;
+    const data = visibleData(req.__principal, readAll());
     const bundle = {
       format: 'gonka-blog-content', formatVersion: 1, exportedAt: new Date().toISOString(),
       note: 'Только данные (src/data/*.json). Изображения (public/previews) в пакет не входят.',
-      checksums: Object.fromEntries(FILE_NAMES.map((n) => [n, etagOf(n)])),
+      checksums: Object.fromEntries(Object.keys(data).map((n) => [n, etagOf(n)])),
       files: data,
     };
     const stamp = new Date().toISOString().replace(/[-:]/g, '').replace(/\..*/, '').replace('T', '-');
@@ -501,8 +764,9 @@ async function handleApi(req, res, url) {
   // ---- импорт: проверка всего пакета, при dryRun=1 ничего не пишется ----
   if (req.method === 'POST' && url.pathname === '/api/import') {
     if (rateLimited(ip)) return send(res, 429, { error: 'слишком много попыток, подождите' });
-    if (!authOk(req)) { registerFail(ip); return send(res, 401, { error: 'нет токена' }); }
+    if (!authOk(req)) { registerFail(ip); return send(res, 401, { error: 'нет доступа' }); }
     resetFails(ip);
+    if (!requirePermission(req, res, null, 'import')) return;
     if (!(req.headers['content-type'] || '').includes('application/json')) return send(res, 415, { error: 'ожидается application/json' });
     let body;
     try { body = JSON.parse((await readBody(req, MAX_IMPORT)).toString('utf8')); }
@@ -515,6 +779,10 @@ async function handleApi(req, res, url) {
     }
     const names = Object.keys(bundle.files);
     for (const n of names) if (!FILE_NAMES.includes(n)) errors.push({ path: `files.${n}`, message: 'неизвестный файл данных' });
+    for (const n of names.filter((x) => FILE_NAMES.includes(x))) {
+      if (!canWriteFile(req.__principal, n)) errors.push({ path: `files.${n}`, message: 'нет прав на запись этого раздела' });
+      if (n === 'projects' && !can(req.__principal, 'projects', 'write')) errors.push({ path: 'files.projects', message: 'для импорта projects нужны права на все проекты' });
+    }
     if (!names.length) errors.push({ path: 'files', message: 'в пакете нет файлов данных' });
     const current = readAll();
     const next = { ...current };
@@ -542,7 +810,7 @@ async function handleApi(req, res, url) {
     const changed = names.filter((n) => serialize(next[n]) !== serialize(current[n]));
     if (dryRun || !changed.length) return send(res, 200, { ok: true, dryRun, changed, unchanged: names.filter((n) => !changed.includes(n)), warnings });
     try {
-      const backups = withLock(() => changed.map((n) => { const backup = createBackup(n); const { fromSha, toSha } = atomicWriteJSON(n, next[n]); appendAudit('import', n, fromSha, toSha); return { file: n, backup }; }));
+      const backups = withLock(() => changed.map((n) => { const backup = createBackup(n); const { fromSha, toSha } = atomicWriteJSON(n, next[n]); audit(req, 'import', n, fromSha, toSha); return { file: n, backup }; }));
       return send(res, 200, { ok: true, dryRun: false, changed, backups, warnings, etags: allEtags() });
     } catch (e) {
       if (e instanceof LockBusyError) return send(res, 409, { ok: false, error: 'идёт другая запись, повторите' });
@@ -553,15 +821,17 @@ async function handleApi(req, res, url) {
 
   if (req.method === 'GET' && url.pathname === '/api/releases') {
     if (rateLimited(ip)) return send(res, 429, { error: 'слишком много попыток, подождите' });
-    if (!authOk(req)) { registerFail(ip); return send(res, 401, { error: 'нет токена' }); }
+    if (!authOk(req)) { registerFail(ip); return send(res, 401, { error: 'нет доступа' }); }
     resetFails(ip);
+    if (!requirePermission(req, res, null, 'history')) return;
     return send(res, 200, { mode: releaseMode() ? 'releases' : 'local', ...listReleases() });
   }
 
   if (req.method === 'POST' && url.pathname === '/api/rollback') {
     if (rateLimited(ip)) return send(res, 429, { error: 'слишком много попыток, подождите' });
-    if (!authOk(req)) { registerFail(ip); return send(res, 401, { error: 'нет токена' }); }
+    if (!authOk(req)) { registerFail(ip); return send(res, 401, { error: 'нет доступа' }); }
     resetFails(ip);
+    if (!requirePermission(req, res, null, 'rollback')) return;
     if (!releaseMode()) return send(res, 400, { error: 'режим релизов не включён' });
     if (publishing) return send(res, 409, { error: 'идёт публикация, повторите позже' });
     try {
@@ -569,7 +839,7 @@ async function handleApi(req, res, url) {
       const raw = await readBody(req);
       if (raw.length) name = JSON.parse(raw.toString('utf8')).name;
       const r = rollback(name);
-      appendAudit('rollback', 'site', r.from || '', r.to);
+      audit(req, 'rollback', 'site', r.from || '', r.to);
       return send(res, 200, { ok: true, ...r });
     } catch (e) {
       return send(res, 400, { ok: false, error: e.message });
@@ -578,8 +848,9 @@ async function handleApi(req, res, url) {
 
   if (req.method === 'POST' && url.pathname === '/api/publish') {
     if (rateLimited(ip)) return send(res, 429, { error: 'слишком много попыток, подождите' });
-    if (!authOk(req)) { registerFail(ip); return send(res, 401, { error: 'нет токена' }); }
+    if (!authOk(req)) { registerFail(ip); return send(res, 401, { error: 'нет доступа' }); }
     resetFails(ip);
+    if (!requirePermission(req, res, null, 'publish')) return;
     if (publishing) return send(res, 409, { ok: false, error: 'публикация уже идёт' });
     publishing = true;
 
@@ -616,7 +887,7 @@ async function handleApi(req, res, url) {
         const previous = listReleases().current;
         activate(releaseName);
         const removed = prune();
-        appendAudit('publish', 'site', previous || '', releaseName);
+        audit(req, 'publish', 'site', previous || '', releaseName);
         const git = await commitContent(`content: update via admin (${releaseName})`);
         return send(res, 200, {
           ok: true,
@@ -638,7 +909,7 @@ async function handleApi(req, res, url) {
         return send(res, 500, { ok: false, error: 'Сборка не создала dist/index.html' });
       }
       await execFileAsync('npm', ['run', 'verify:dist'], opts);
-      appendAudit('publish', 'all', '', 'local_build');
+      audit(req, 'publish', 'all', '', 'local_build');
       return send(res, 200, {
         ok: true,
         mode: 'local',

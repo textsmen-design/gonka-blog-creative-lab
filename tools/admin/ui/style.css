@@ -467,3 +467,9 @@ main { padding: 16px; max-width: 1080px; margin: 0 auto; display: grid; gap: 14p
 .media-item img { width: 100%; aspect-ratio: 16 / 10; object-fit: cover; border-radius: 4px; background: #0d0b09; }
 .media-name { font-size: 11px; word-break: break-all; }
 .upload-btn { margin-top: 6px; }
+
+/* ---- 4d: пользователи, роли, scoped-токены ---- */
+.checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 4px 12px; margin-top: 6px; }
+.check { display: flex; align-items: center; gap: 6px; font-size: 13px; }
+.check .muted { font-size: 11px; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; background: var(--panel2); border: 1px solid var(--border); border-radius: 6px; padding: 8px; margin-top: 8px; }

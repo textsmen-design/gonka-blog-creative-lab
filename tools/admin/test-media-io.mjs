@@ -41,7 +41,7 @@ const F = (n) => fs.readFileSync(path.join(fx, n));
 const okPng = F('ok.png');
 
 const TOKEN = 'test-token-0123456789abcdef-mediaio';
-const env = { ...process.env, ADMIN_DATA_DIR: dataDir, ADMIN_PUBLIC_DIR: pubDir, ADMIN_AUDIT_FILE: path.join(tmp, 'audit.log'), ADMIN_TOKEN: TOKEN, ADMIN_PORT: '4340' };
+const env = { ...process.env, ADMIN_DATA_DIR: dataDir, ADMIN_PUBLIC_DIR: pubDir, ADMIN_AUDIT_FILE: path.join(tmp, 'audit.log'), ADMIN_USERS_FILE: path.join(tmp, 'users.json'), ADMIN_LEGACY_TOKEN: '1', ADMIN_TOKEN: TOKEN, ADMIN_PORT: '4340' };
 const srv = spawn(process.execPath, [path.join(ROOT, 'tools/admin/server.mjs')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
 let srvLog = ''; srv.stdout.on('data', (d) => { srvLog += d; }); srv.stderr.on('data', (d) => { srvLog += d; });
 await new Promise((r) => setTimeout(r, 1500));

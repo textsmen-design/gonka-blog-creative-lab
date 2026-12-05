@@ -21,6 +21,8 @@ const testDir = fs.mkdtempSync(path.join(os.tmpdir(), 'gonka-admin-suite-'));
 fs.cpSync(path.join(ROOT, 'src', 'data'), path.join(testDir, 'data'), { recursive: true, filter: (src) => !path.basename(src).startsWith('.') });
 process.env.ADMIN_DATA_DIR = path.join(testDir, 'data');
 process.env.ADMIN_AUDIT_FILE = path.join(testDir, 'audit.log');
+process.env.ADMIN_USERS_FILE = path.join(testDir, 'users.json');
+process.env.ADMIN_LEGACY_TOKEN = '1';
 process.on('exit', () => fs.rmSync(testDir, { recursive: true, force: true }));
 
 console.log('=== ЗАПУСК ТЕСТОВОГО НАБОРА GONKA.BLOG ADMIN ===');

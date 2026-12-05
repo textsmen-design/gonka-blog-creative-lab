@@ -4,23 +4,28 @@
   'use strict';
 
   const TABS = [
-    { id: 'slots', label: 'Резервные плашки' },
-    { id: 'landings', label: 'Лендинги' },
-    { id: 'trackers', label: 'Трекеры' },
-    { id: 'bots', label: 'Боты' }, { id: 'videos', label: 'Киноплёнка' },
-    { id: 'news', label: 'Новости — левая страница' },
-    { id: 'book-stories', label: 'Истории — правая страница' },
-    { id: 'saga', label: 'Сага на стене' },
-    { id: 'site', label: 'Сайт' },
-    { id: 'links', label: 'Ссылки' },
-    { id: 'media', label: 'Медиа' },
-    { id: 'sections', label: 'Разделы' },
-    { id: 'scene', label: 'Предметы' },
-    { id: 'history', label: 'История' },
+    { id: 'slots', label: 'Резервные плашки', section: 'slots' },
+    { id: 'landings', label: 'Лендинги', section: 'landings' },
+    { id: 'trackers', label: 'Трекеры', section: 'trackers' },
+    { id: 'bots', label: 'Боты', section: 'bots' },
+    { id: 'videos', label: 'Киноплёнка', section: 'videos' },
+    { id: 'news', label: 'Новости — левая страница', section: 'news' },
+    { id: 'book-stories', label: 'Истории — правая страница', section: 'book-stories' },
+    { id: 'saga', label: 'Сага на стене', section: 'saga' },
+    { id: 'site', label: 'Сайт', section: 'site' },
+    { id: 'links', label: 'Ссылки', section: 'links' },
+    { id: 'media', label: 'Медиа', section: 'media' },
+    { id: 'sections', label: 'Разделы', section: 'sections' },
+    { id: 'scene', label: 'Предметы', section: 'scene' },
+    { id: 'history', label: 'История', permission: 'history' },
+    { id: 'users', label: 'Пользователи', adminOnly: true },
   ];
 
   const state = {
-    token: sessionStorage.getItem('gonka-admin-token') || '',
+    me: null,
+    sections: [],
+    permissions: [],
+    username: sessionStorage.getItem('gonka-admin-user') || '',
     data: null,
     etags: null,
     work: null,
@@ -33,6 +38,36 @@
   // вкладки, редактирующие один файл projects.json
   const PROJECT_TAB_IDS = ['slots', 'landings', 'trackers', 'bots', 'videos'];
   const fileOfTab = (tab) => (PROJECT_TAB_IDS.includes(tab) ? 'projects' : tab);
+  const isAdmin = () => state.me && state.me.kind !== 'token' && state.me.role === 'admin';
+  const hasPermission = (action) => isAdmin() || state.permissions.includes('*') || state.permissions.includes(action);
+  function sectionAllowed(section) {
+    if (isAdmin()) return true;
+    if (!section) return false;
+    if (state.sections.includes('*')) return true;
+    if (section === 'projects') {
+      return state.sections.includes('projects') || PROJECT_TAB_IDS.every((g) => state.sections.includes(g));
+    }
+    if (PROJECT_TAB_IDS.includes(section)) {
+      return state.sections.includes('projects') || state.sections.includes(section);
+    }
+    return state.sections.includes(section);
+  }
+  function can(section, action = 'read') {
+    if (isAdmin()) return true;
+    if (!hasPermission(action)) return false;
+    if (action === 'read' || action === 'write') return sectionAllowed(section);
+    return true;
+  }
+  function canTab(tab, action = 'read') {
+    if (tab === 'history') return can(null, 'history');
+    if (tab === 'users') return isAdmin();
+    return can(tab, action);
+  }
+  function tabVisible(t) {
+    if (t.adminOnly) return isAdmin();
+    if (t.permission) return can(null, t.permission);
+    return can(t.section || t.id, 'read');
+  }
 
   const $ = (sel) => document.querySelector(sel);
   const el = (tag, attrs = {}, ...children) => {
@@ -71,16 +106,17 @@
       ...opts,
       headers: {
         'Content-Type': 'application/json',
-        'X-Admin-Token': state.token,
         ...(opts.headers || {}),
       },
     });
     let body = null;
     try { body = await res.json(); } catch { /* пусто */ }
     if (res.status === 401) {
-      state.token = '';
-      sessionStorage.removeItem('gonka-admin-token');
-      showGate('Токен не принят');
+      state.me = null;
+      state.sections = [];
+      state.permissions = [];
+      sessionStorage.removeItem('gonka-admin-user');
+      showGate('Сессия истекла — войдите снова');
       throw new Error('unauthorized');
     }
     return { status: res.status, body };
@@ -95,7 +131,7 @@
     if (msg) err.textContent = msg;
   }
 
-  const REQUIRED_API = 7;
+  const REQUIRED_API = 8;
   // Работающий процесс админки мог быть запущен на старой версии кода (интерфейс читается с диска каждый раз, а сервер живёт в памяти).
   async function checkServerVersion() {
     try {
@@ -114,6 +150,17 @@
       showGate('Сервер админки запущен на устаревшей версии кода (или не отвечает). Остановите его (Ctrl+C) и запустите заново командой «npm run admin» в папке проекта. Токен здесь ни при чём.');
       return false;
     }
+    const me = await api('/api/me');
+    if (me.status !== 200) {
+      showGate('Не удалось получить профиль: ' + me.status + (me.body?.error ? ': ' + me.body.error : ''));
+      return false;
+    }
+    state.me = me.body.user;
+    state.sections = me.body.sections || [];
+    state.permissions = me.body.permissions || [];
+    state.username = state.me.username || state.username;
+    sessionStorage.setItem('gonka-admin-user', state.username);
+
     const { status, body } = await api('/api/data');
     if (status !== 200) {
       showGate('Сервер ответил ' + status + (body?.error ? ': ' + body.error : ''));
@@ -142,6 +189,9 @@
     }
     state.dirty.clear();
     state.rawParseOk = true;
+    if (!TABS.some((t) => t.id === state.tab && tabVisible(t))) {
+      state.tab = (TABS.find(tabVisible) || { id: 'users' }).id;
+    }
     $('#gate').hidden = true;
     $('#app').hidden = false;
     renderTabs();
@@ -159,7 +209,7 @@
   function renderTabs() {
     const nav = $('#tabs');
     nav.textContent = '';
-    for (const t of TABS) {
+    for (const t of TABS.filter(tabVisible)) {
       nav.append(
         el('button', {
           class: t.id === state.tab ? 'active' : '',
@@ -205,19 +255,25 @@
 
   function updateToolbar() {
     const isHistory = state.tab === 'history';
+    const isUsers = state.tab === 'users';
     const isSlots = state.tab === 'slots';
     const isLandings = state.tab === 'landings';
     const isTrackers = state.tab === 'trackers';
     const isBots = state.tab === 'bots';
     const isVideos = state.tab === 'videos';
     const activeFile = fileOfTab(state.tab);
-    const dirty = !isHistory && state.dirty.has(activeFile);
+    const dirty = !isHistory && !isUsers && state.dirty.has(activeFile);
+    const canWrite = !isHistory && !isUsers && canTab(state.tab, 'write');
 
-    $('#btn-save').disabled = isHistory || !dirty || (state.rawMode && !state.rawParseOk);
+    $('#btn-save').hidden = !canWrite;
+    $('#btn-save').disabled = !canWrite || !dirty || (state.rawMode && !state.rawParseOk);
+    $('#btn-publish').hidden = !hasPermission('publish');
+    $('#btn-import').hidden = !hasPermission('import');
+    $('#btn-export').hidden = !hasPermission('export');
     const d = $('#dirty');
-    d.textContent = !isHistory ? (dirty ? 'есть черновик' : 'сохранено') : '';
+    d.textContent = !isHistory && !isUsers ? (dirty ? 'есть черновик' : 'сохранено') : '';
     d.className = 'pill' + (dirty ? ' dirty' : ' ok');
-    $('#btn-raw').hidden = isHistory || PROJECT_TAB_IDS.includes(state.tab);
+    $('#btn-raw').hidden = isHistory || isUsers || PROJECT_TAB_IDS.includes(state.tab) || !canTab(state.tab, 'read');
     $('#btn-raw').textContent = state.rawMode ? 'Режим формы' : 'Режим JSON';
 
     if (isSlots) {
@@ -234,6 +290,8 @@
     } else if (isVideos) {
       const count = state.work?.projects?.videos?.length || 0;
       $('#status').textContent = `Киноплёнка (${count} видео) · projects.json · ${short(state.etags?.projects)}`;
+    } else if (isUsers) {
+      $('#status').textContent = 'пользователи, роли и scoped-токены';
     } else if (!isHistory) {
       $('#status').textContent = `файл: ${state.tab}.json · загружен ${short(state.etags?.[state.tab])}` +
         (state.dirty.size ? ` · не сохранено: ${[...state.dirty].join(', ')}` : '');
@@ -1235,7 +1293,7 @@
   }
 
   async function doExport() {
-    const res = await fetch('/api/export', { headers: { 'X-Admin-Token': state.token } });
+    const res = await fetch('/api/export');
     if (res.status !== 200) { notice('err', 'Экспорт не выполнен', [{ message: 'ошибка ' + res.status }]); return; }
     const blob = await res.blob();
     const m = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') || '');
@@ -1625,21 +1683,178 @@
     }
   }
 
+  // ---------- пользователи и доступы ----------
+  function sectionChecks(selected = []) {
+    const box = el('div', { class: 'checks' });
+    const inputs = [];
+    for (const [id, meta] of Object.entries(state.sectionCatalog || {})) {
+      const input = el('input', { type: 'checkbox' });
+      input.checked = selected.includes('*') || selected.includes(id);
+      input.dataset.section = id;
+      inputs.push(input);
+      box.append(el('label', { class: 'check' }, input, ' ', meta.label || id, el('span', { class: 'muted' }, ` (${id})`)));
+    }
+    const inputAll = el('input', { type: 'checkbox' });
+    inputAll.checked = selected.includes('*');
+    inputAll.dataset.section = '*';
+    inputs.push(inputAll);
+    box.prepend(el('label', { class: 'check' }, inputAll, ' Все разделы'));
+    return { box, inputs, read: () => inputs.filter((i) => i.checked).map((i) => i.dataset.section) };
+  }
+
+  function permissionChecks(selected = []) {
+    const box = el('div', { class: 'checks' });
+    const inputs = [];
+    for (const p of state.permissionCatalog || []) {
+      const input = el('input', { type: 'checkbox' });
+      input.checked = selected.includes('*') || selected.includes(p);
+      input.dataset.permission = p;
+      inputs.push(input);
+      box.append(el('label', { class: 'check' }, input, ' ', p));
+    }
+    return { box, inputs, read: () => inputs.filter((i) => i.checked).map((i) => i.dataset.permission) };
+  }
+
+  async function renderUsers() {
+    const host = $('#editor');
+    host.textContent = '';
+    host.append(el('div', { class: 'file-card' }, el('h2', {}, 'Пользователи и доступы'), el('p', { class: 'muted' }, 'Администратор выбирает разделы и права. Прометей — обычная учётная запись типа agent; токен показывается один раз и хранится только в виде хэша.')));
+
+    const res = await api('/api/users');
+    if (res.status !== 200) {
+      host.append(el('div', { class: 'notice err' }, el('strong', {}, 'Не удалось загрузить пользователей'), el('div', {}, res.body?.error || String(res.status))));
+      return;
+    }
+    const { users, tokens, sectionCatalog, permissionCatalog, roleCatalog } = res.body;
+    state.sectionCatalog = sectionCatalog;
+    state.permissionCatalog = permissionCatalog;
+
+    const tokenList = el('div', { class: 'file-card' }, el('h2', {}, 'Scoped-токены'));
+    for (const t of tokens) {
+      const subject = users.find((u) => u.id === t.subjectId);
+      const row = el('div', { class: 'obj' },
+        el('div', { class: 'obj-key' }, t.name, ' · ', subject ? subject.username : t.subjectId),
+        el('div', { class: 'muted' }, `разделы: ${(t.allowedSections || []).join(', ') || '—'} · права: ${(t.permissions || []).join(', ') || '—'}`),
+        el('div', { class: 'muted' }, `создан: ${t.createdAt || '—'} · последний вход: ${t.lastUsedAt || '—'}${t.revokedAt ? ' · ОТОЗВАН' : ''}`)
+      );
+      if (!t.revokedAt) {
+        row.append(el('button', { type: 'button', class: 'ghost', onclick: async () => {
+          if (!confirm(`Отозвать токен «${t.name}»?`)) return;
+          const r = await api('/api/tokens/' + encodeURIComponent(t.id), { method: 'DELETE' });
+          if (r.status !== 200) alert(r.body?.error || 'Ошибка ' + r.status);
+          render();
+        } }, 'Отозвать'));
+      }
+      tokenList.append(row);
+    }
+    host.append(tokenList);
+
+    const create = el('div', { class: 'file-card' }, el('h2', {}, 'Новый пользователь'));
+    const uname = el('input', { type: 'text', placeholder: 'логин (латиница)' });
+    const dname = el('input', { type: 'text', placeholder: 'имя для интерфейса' });
+    const pass = el('input', { type: 'password', placeholder: 'пароль (мин. 10; для agent можно пустым)' });
+    const role = el('select');
+    for (const r of roleCatalog) { const o = el('option', { value: r }, r); role.append(o); }
+    role.value = 'agent';
+    const type = el('select');
+    for (const t of ['agent', 'human']) type.append(el('option', { value: t }, t));
+    const sec = sectionChecks([]);
+    const per = permissionChecks(['read', 'write']);
+    create.append(
+      el('div', { class: 'field full' }, el('label', {}, 'Логин'), uname),
+      el('div', { class: 'field full' }, el('label', {}, 'Имя'), dname),
+      el('div', { class: 'field full' }, el('label', {}, 'Пароль'), pass),
+      el('div', { class: 'field' }, el('label', {}, 'Тип'), type),
+      el('div', { class: 'field' }, el('label', {}, 'Роль'), role),
+      el('div', { class: 'field full' }, el('label', {}, 'Разделы'), sec.box),
+      el('div', { class: 'field full' }, el('label', {}, 'Права'), per.box),
+      el('button', { type: 'button', class: 'primary', onclick: async () => {
+        const r = await api('/api/users', { method: 'POST', body: JSON.stringify({
+          username: uname.value.trim(), displayName: dname.value.trim(), password: pass.value,
+          role: role.value, type: type.value,
+          allowedSections: sec.read(), permissions: per.read(),
+        }) });
+        if (r.status !== 201) alert(r.body?.error || 'Ошибка ' + r.status);
+        else render();
+      } }, 'Создать пользователя')
+    );
+    host.append(create);
+
+    for (const u of users) {
+      const box = el('div', { class: 'file-card' }, el('h2', {}, `${u.displayName || u.username} · ${u.username}`));
+      box.append(el('p', { class: 'muted' }, `тип: ${u.type} · роль: ${u.role} · статус: ${u.status}${u.id === state.me?.id ? ' · это вы' : ''}`));
+      const urole = el('select');
+      for (const r of roleCatalog) { const o = el('option', { value: r }, r); o.selected = r === u.role; urole.append(o); }
+      const ustatus = el('select');
+      for (const s of ['active', 'disabled']) { const o = el('option', { value: s }, s); o.selected = s === u.status; ustatus.append(o); }
+      const sec = sectionChecks(u.allowedSections || []);
+      const per = permissionChecks(u.permissions || []);
+      box.append(
+        el('div', { class: 'field' }, el('label', {}, 'Роль'), urole),
+        el('div', { class: 'field' }, el('label', {}, 'Статус'), ustatus),
+        el('div', { class: 'field full' }, el('label', {}, 'Разделы'), sec.box),
+        el('div', { class: 'field full' }, el('label', {}, 'Права'), per.box)
+      );
+      const actions = el('div', { class: 'modal-actions' });
+      actions.append(
+        el('button', { type: 'button', class: 'primary', onclick: async () => {
+          const r = await api('/api/users/' + encodeURIComponent(u.id), { method: 'PATCH', body: JSON.stringify({
+            role: urole.value, status: ustatus.value,
+            allowedSections: sec.read(), permissions: per.read(),
+          }) });
+          if (r.status !== 200) alert(r.body?.error || 'Ошибка ' + r.status);
+          else render();
+        } }, 'Сохранить'),
+        el('button', { type: 'button', class: 'ghost', onclick: async () => {
+          const next = prompt('Новый пароль (мин. 10 символов):');
+          if (!next) return;
+          const r = await api('/api/users/' + encodeURIComponent(u.id) + '/password', { method: 'POST', body: JSON.stringify({ password: next }) });
+          if (r.status !== 200) alert(r.body?.error || 'Ошибка ' + r.status);
+          else alert('Пароль обновлён. Все сессии пользователя завершены.');
+        } }, 'Сбросить пароль'),
+        el('button', { type: 'button', class: 'ghost', onclick: async () => {
+          const name = prompt('Название токена, например prometheus:');
+          if (!name) return;
+          const r = await api('/api/users/' + encodeURIComponent(u.id) + '/tokens', { method: 'POST', body: JSON.stringify({
+            name,
+            allowedSections: sec.read(),
+            permissions: per.read(),
+          }) });
+          if (r.status !== 201) { alert(r.body?.error || 'Ошибка ' + r.status); return; }
+          const raw = r.body.raw;
+          const out = el('div', { class: 'notice ok' }, el('strong', {}, 'Токен создан — сохраните сейчас:'), el('div', { class: 'mono' }, raw));
+          box.append(out);
+          out.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        } }, 'Создать токен'),
+        el('button', { type: 'button', class: 'ghost', onclick: async () => {
+          if (!confirm(`Удалить пользователя ${u.username}?`)) return;
+          const r = await api('/api/users/' + encodeURIComponent(u.id), { method: 'DELETE' });
+          if (r.status !== 200) alert(r.body?.error || 'Ошибка ' + r.status);
+          else render();
+        } }, 'Удалить')
+      );
+      box.append(actions);
+      host.append(box);
+    }
+  }
+
   // ---------- main render router ----------
   function render() {
     const isHistory = state.tab === 'history';
+    const isUsers = state.tab === 'users';
     const PROJECT_TABS = ['landings', 'trackers', 'bots', 'videos'];
     const isSlots = state.tab === 'slots';
     const isProjects = PROJECT_TABS.includes(state.tab);
     const isFile = !isHistory && !isSlots && !isProjects;
 
-    $('#editor').hidden = !isFile;
+    $('#editor').hidden = !isFile && !isUsers;
     $('#history').hidden = !isHistory;
     $('#slots-view').hidden = !isSlots;
     for (const g of PROJECT_TABS) $(VIEW[g]).hidden = state.tab !== g;
     $('#diffbox').hidden = true;
 
     if (isHistory) renderHistory();
+    else if (isUsers) renderUsers();
     else if (isSlots) renderSlots();
     else if (isProjects) renderProjects(state.tab);
     else renderEditor();
@@ -1650,27 +1865,27 @@
   // ---------- events ----------
   $('#gate-form').addEventListener('submit', async (e) => {
     e.preventDefault();
-    state.token = $('#gate-token').value.trim();
-    if (!state.token) return;
-    
+    const username = $('#gate-user').value.trim();
+    const password = $('#gate-token').value;
+    if (!password) return;
+
     $('#gate-submit').disabled = true;
     try {
       const loginRes = await fetch('/api/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: state.token })
+        body: JSON.stringify({ username, password })
       });
       if (!loginRes.ok) throw new Error('invalid');
-      
-      // Cookie is now set, load data without sending token in header
+
       const ok = await load().catch(() => false);
       if (!ok && !state.versionError) showGate('Не удалось загрузить данные после входа');
       else {
-        sessionStorage.setItem('gonka-admin-token', 'SESSION_ACTIVE');
+        sessionStorage.setItem('gonka-admin-user', state.username || username);
         $('#gate-error').hidden = true;
       }
     } catch(e) {
-      showGate('Неверный пароль или ошибка сети');
+      showGate('Неверный логин/пароль или ошибка сети');
     } finally {
       $('#gate-submit').disabled = false;
     }
@@ -1723,8 +1938,10 @@
 
   $('#btn-logout').addEventListener('click', async () => {
     await fetch('/api/logout', { method: 'POST' });
-    sessionStorage.removeItem('gonka-admin-token');
-    state.token = '';
+    sessionStorage.removeItem('gonka-admin-user');
+    state.me = null;
+    state.sections = [];
+    state.permissions = [];
     location.reload();
   });
 
@@ -1749,6 +1966,7 @@
 
   // ---------- start ----------
   (async () => {
+    $('#gate-user').value = state.username || 'admin';
     // If we have an active session, verify it via API
     try {
       const sessRes = await fetch('/api/session');

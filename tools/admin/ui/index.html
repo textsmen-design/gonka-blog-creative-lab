@@ -11,8 +11,9 @@
   <div id="gate" class="gate" hidden>
     <form id="gate-form" class="gate-card" autocomplete="off">
       <h1>GONKA.BLOG · админка</h1>
-      <p class="muted">Введите пароль администратора.</p>
-      <input id="gate-token" type="password" placeholder="ПАРОЛЬ" required />
+      <p class="muted">Войдите под своей учётной записью.</p>
+      <input id="gate-user" type="text" placeholder="ЛОГИН" autocomplete="username" autocapitalize="none" spellcheck="false" />
+      <input id="gate-token" type="password" placeholder="ПАРОЛЬ" autocomplete="current-password" required />
       <button id="gate-submit" type="submit">Войти</button>
       <button id="btn-show-chpw" class="ghost" type="button">Сменить пароль</button>
       <p id="gate-error" class="error" hidden></p>

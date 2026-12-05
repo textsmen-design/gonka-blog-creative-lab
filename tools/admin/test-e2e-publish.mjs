@@ -21,8 +21,8 @@ const realBefore = ['src/data/site.json', 'src/data/projects.json', 'src/data/me
 const realDistBefore = fs.statSync(path.join(ROOT, 'dist/index.html')).mtimeMs;
 
 const TOKEN = 'test-token-0123456789abcdef-e2e';
-const env = { ...process.env, ADMIN_TOKEN: TOKEN, ADMIN_PORT: '4343' };
-for (const k of ['ADMIN_DATA_DIR', 'ADMIN_PUBLIC_DIR', 'ADMIN_AUDIT_FILE', 'ADMIN_RELEASES_DIR', 'ADMIN_TOKEN_FILE', 'ADMIN_GIT_PUSH']) delete env[k];
+const env = { ...process.env, ADMIN_TOKEN: TOKEN, ADMIN_PORT: '4343', ADMIN_LEGACY_TOKEN: '1' };
+for (const k of ['ADMIN_DATA_DIR', 'ADMIN_PUBLIC_DIR', 'ADMIN_AUDIT_FILE', 'ADMIN_RELEASES_DIR', 'ADMIN_TOKEN_FILE', 'ADMIN_GIT_PUSH', 'ADMIN_USERS_FILE']) delete env[k];
 const srv = spawn(process.execPath, [path.join(tmp, 'tools/admin/server.mjs')], { cwd: tmp, env, stdio: ['ignore', 'pipe', 'pipe'] });
 let srvLog = ''; srv.stdout.on('data', (d) => { srvLog += d; }); srv.stderr.on('data', (d) => { srvLog += d; });
 await new Promise((r) => setTimeout(r, 1800));

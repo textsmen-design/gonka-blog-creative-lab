@@ -236,7 +236,7 @@ export function readBackupJSON(backupName) {
   }
 }
 
-export function appendAudit(action, file, fromSha, toSha) {
+export function appendAudit(action, file, fromSha, toSha, actor = {}) {
   const p = paths();
   const line = JSON.stringify({
     ts: new Date().toISOString(),
@@ -244,6 +244,7 @@ export function appendAudit(action, file, fromSha, toSha) {
     file,
     fromSha,
     toSha,
+    ...(actor || {}),
   }) + '\n';
   fs.appendFileSync(p.audit, line, { mode: 0o600 });
 }

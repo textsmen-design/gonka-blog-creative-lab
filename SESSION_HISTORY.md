@@ -55,7 +55,7 @@
   - Проверена авторизация по сессионным cookies через токен [tools/admin/.token](file:///Users/macbook/Desktop/GONKA-BLOG-CREATIVE-LAB/tools/admin/.token).
 - **Безопасность:**
   - В `dist/` не попадают служебные файлы (58 файлов в продакшене, `verify-dist.mjs` — OK).
-  - Пароль `GonkaAdmin2026!` из `INCIDENT_REPORT.md` и временных файлов `tools/test-admin-*.mjs` находится в untracked статусе — **не добавлять в Git перед деплоем**.
+  - Старый пароль из `INCIDENT_REPORT.md` и временных файлов `tools/test-admin-*.mjs` удалён из текущих документов; значение нужно считать скомпрометированным и сменить. **Не добавлять секреты в Git.**
 
 ---
 
