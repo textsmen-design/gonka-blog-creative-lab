@@ -61,7 +61,7 @@ async function itAsync(name, fn) {
 console.log('\n[1/5] Проверка валидации схем и структуры данных:');
 
 it('Все файлы контента, включая новости, присутствуют в FILE_NAMES', () => {
-  assert.deepEqual(store.FILE_NAMES, ['site', 'links', 'media', 'sections', 'projects', 'scene', 'news']);
+  assert.deepEqual(store.FILE_NAMES, ['site', 'links', 'media', 'sections', 'projects', 'scene', 'news', 'book-stories', 'saga']);
 });
 
 it('Все файлы проходят валидацию без ошибок', () => {
@@ -390,9 +390,9 @@ await itAsync('Повторная загрузка и проверка филь�
   const drafts = ops.searchProjects(resFetch.body.data.projects, { group: 'videos', status: 'draft' });
   const published = ops.searchProjects(resFetch.body.data.projects, { group: 'videos', status: 'published' });
   
-  assert.ok(allActive.some((v) => v.id === 'video-test-1'));
-  assert.ok(drafts.some((v) => v.id === 'video-test-1'));
-  assert.ok(published.some((v) => v.id === 'video-test-2'));
+  assert.ok(allActive.some((v) => v.item.id === 'video-test-1'));
+  assert.ok(drafts.some((v) => v.item.id === 'video-test-1'));
+  assert.ok(published.some((v) => v.item.id === 'video-test-2'));
 });
 
 
@@ -408,6 +408,44 @@ await itAsync('Освобождение видео и откат к исходн
 });
 
 // --- БЛОК 5: ПУБЛИКАЦИЯ И ДЕПЛОЙ-КОНВЕЙЕР ---
+await itAsync('Редактирование истории книги и проверка обязательных полей', async () => {
+  const before = await req('/api/data', { headers: { Authorization: `Bearer ${TEST_TOKEN}` } });
+  const stories = structuredClone(before.body.data['book-stories']);
+  const original = stories.items[0].title;
+  stories.items[0].title = 'Проверка редактирования истории';
+  const saved = await req('/api/save', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${TEST_TOKEN}` }, body: { file: 'book-stories', data: stories, ifMatch: before.body.etags['book-stories'] } });
+  assert.equal(saved.status, 200);
+  const after = await req('/api/data', { headers: { Authorization: `Bearer ${TEST_TOKEN}` } });
+  assert.equal(after.body.data['book-stories'].items[0].title, 'Проверка редактирования истории');
+  const invalid = structuredClone(after.body.data['book-stories']); invalid.items = [];
+  const rejected = await req('/api/save', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${TEST_TOKEN}` }, body: { file: 'book-stories', data: invalid, ifMatch: after.body.etags['book-stories'] } });
+  assert.equal(rejected.status, 422);
+  after.body.data['book-stories'].items[0].title = original;
+  const restore = await req('/api/save', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${TEST_TOKEN}` }, body: { file: 'book-stories', data: after.body.data['book-stories'], ifMatch: after.body.etags['book-stories'] } });
+  assert.equal(restore.status, 200);
+});
+
+await itAsync('Панель саги: редактирование текста, блоков и проверка ссылки и файлов', async () => {
+  const auth = { 'Content-Type': 'application/json', Authorization: `Bearer ${TEST_TOKEN}` };
+  const before = await req('/api/data', { headers: { Authorization: `Bearer ${TEST_TOKEN}` } });
+  const original = structuredClone(before.body.data.saga);
+  const edited = structuredClone(original);
+  edited.title = 'Проверка саги';
+  edited.blocks.push({ heading: 'Новый блок', text: 'Абзац 1\n\nАбзац 2', list: ['Пункт'], media: '', mediaAlt: '' });
+  const saved = await req('/api/save', { method: 'POST', headers: auth, body: { file: 'saga', data: edited, ifMatch: before.body.etags.saga } });
+  assert.equal(saved.status, 200, JSON.stringify(saved.body));
+  const httpUrl = structuredClone(edited); httpUrl.cta.url = 'http://example.com/';
+  assert.equal((await req('/api/save', { method: 'POST', headers: auth, body: { file: 'saga', data: httpUrl, ifMatch: saved.body.etag } })).status, 422);
+  const jsUrl = structuredClone(edited); jsUrl.cta.url = 'javascript:alert(1)';
+  assert.equal((await req('/api/save', { method: 'POST', headers: auth, body: { file: 'saga', data: jsUrl, ifMatch: saved.body.etag } })).status, 422);
+  const missing = structuredClone(edited); missing.blocks[0].media = '/news-media/news-net-takogo-fajla.webp';
+  assert.equal((await req('/api/save', { method: 'POST', headers: auth, body: { file: 'saga', data: missing, ifMatch: saved.body.etag } })).status, 422);
+  const foreign = structuredClone(edited); foreign.blocks[0].media = 'https://evil.example/x.png';
+  assert.equal((await req('/api/save', { method: 'POST', headers: auth, body: { file: 'saga', data: foreign, ifMatch: saved.body.etag } })).status, 422);
+  const restore = await req('/api/save', { method: 'POST', headers: auth, body: { file: 'saga', data: original, ifMatch: saved.body.etag } });
+  assert.equal(restore.status, 200);
+});
+
 console.log('\n[5/5] Проверка конвейера публикации (/api/publish):');
 
 await itAsync('POST /api/publish валидирует данные, запускает astro build и проверяет dist/', async () => {

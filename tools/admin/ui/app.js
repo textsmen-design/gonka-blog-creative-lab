@@ -8,7 +8,9 @@
     { id: 'landings', label: 'Лендинги' },
     { id: 'trackers', label: 'Трекеры' },
     { id: 'bots', label: 'Боты' }, { id: 'videos', label: 'Киноплёнка' },
-    { id: 'news', label: 'Новости и книга' },
+    { id: 'news', label: 'Новости — левая страница' },
+    { id: 'book-stories', label: 'Истории — правая страница' },
+    { id: 'saga', label: 'Сага на стене' },
     { id: 'site', label: 'Сайт' },
     { id: 'links', label: 'Ссылки' },
     { id: 'media', label: 'Медиа' },
@@ -93,7 +95,7 @@
     if (msg) err.textContent = msg;
   }
 
-  const REQUIRED_API = 5;
+  const REQUIRED_API = 7;
   // Работающий процесс админки мог быть запущен на старой версии кода (интерфейс читается с диска каждый раз, а сервер живёт в памяти).
   async function checkServerVersion() {
     try {
@@ -1344,8 +1346,25 @@
     const host = $('#editor');
     host.textContent = '';
     const file = state.tab;
+    if (file === 'book-stories' && !state.rawMode) {
+      const stories = state.work[file].items;
+      const card = el('div', { class: 'file-card' }, el('h2', {}, 'Истории книги — раздел «Заметки»'), el('p', { class: 'muted' }, 'Редактируйте истории, которые перелистываются в книге. После сохранения черновика нажмите «Опубликовать». Каждый абзац отделяйте пустой строкой.'));
+      card.append(el('button', { type: 'button', onclick: () => { stories.push({ title: '', paragraphs: [''], moral: '' }); markDirty(file); render(); } }, '+ Добавить историю'));
+      stories.forEach((story, index) => {
+        const box = el('div', { class: 'obj' }, el('div', { class: 'obj-key' }, `История ${index + 1}`));
+        for (const [key, label, rows] of [['title', 'Заголовок', 0], ['paragraphs', 'Текст истории', 8], ['moral', 'Мораль', 3]]) {
+          const input = rows ? el('textarea', { rows: String(rows) }) : el('input', { type: 'text' });
+          input.value = key === 'paragraphs' ? story.paragraphs.join('\n\n') : story[key];
+          input.addEventListener('input', () => { story[key] = key === 'paragraphs' ? input.value.split(/\n\s*\n/).map(p => p.trim()).filter(Boolean) : input.value; markDirty(file); });
+          box.append(el('div', { class: 'field full' }, el('label', {}, label), input));
+        }
+        box.append(el('button', { type: 'button', class: 'ghost', onclick: () => { if (stories.length <= 1) { alert('Оставьте хотя бы одну историю.'); return; } if (confirm('Удалить эту историю?')) { stories.splice(index, 1); markDirty(file); render(); } } }, 'Удалить историю'));
+        card.append(box);
+      });
+      host.append(card); return;
+    }
     if (file === 'news' && !state.rawMode) {
-      const card = el('div', { class: 'file-card' }, el('h2', {}, 'Новости и записи большой книги'), el('p', { class: 'muted' }, 'Опубликованные записи с наступившей датой появляются в выбранном разделе после сборки сайта.'));
+      const card = el('div', { class: 'file-card' }, el('h2', {}, 'Новости лаборатории — левая страница книги'), el('p', { class: 'muted' }, 'Добавьте новость, выберите «NewGonkaLab — левая страница», укажите дату и отметьте «Опубликовать запись». Затем сохраните черновик и нажмите общую кнопку «Опубликовать».'));
       card.append(el('button', { type: 'button', onclick: () => {
         state.work.news.items.unshift({ section: 'lab', title: '', summary: '', date: new Date().toLocaleDateString('en-CA'), published: false, url: '' });
         markDirty('news'); render();
@@ -1353,19 +1372,88 @@
       state.work.news.items.forEach((item, index) => {
         const box = el('div', { class: 'obj' }, el('div', { class: 'obj-key' }, `Запись ${index + 1}`));
         const select = el('select');
-        for (const [value, label] of [['lab', 'NewGonkaLab'], ['notes', 'Заметки']]) { const option = el('option', { value }, label); option.selected = item.section === value; select.append(option); }
+        for (const [value, label] of [['lab', 'NewGonkaLab — левая страница'], ['notes', 'Заметки — правая страница']]) { const option = el('option', { value }, label); option.selected = item.section === value; select.append(option); }
         select.addEventListener('change', () => { item.section = select.value; markDirty('news'); });
         box.append(el('div', { class: 'field' }, el('label', {}, 'Раздел'), select));
-        for (const [key, label, type] of [['title', 'Название', 'text'], ['summary', 'Текст записи', 'textarea'], ['date', 'Дата', 'date'], ['url', 'Ссылка HTTPS (необязательно)', 'url']]) {
+        for (const [key, label, type] of [['title', 'Название', 'text'], ['summary', 'Текст записи', 'textarea'], ['date', 'Дата', 'date'], ['url', 'Ссылка на материал HTTPS (необязательно)', 'url'], ['videoUrl', 'Ссылка на видео HTTPS (необязательно)', 'url']]) {
           const input = type === 'textarea' ? el('textarea', { rows: '4' }) : el('input', { type });
           input.value = item[key] || ''; input.addEventListener('input', () => { item[key] = input.value; markDirty('news'); });
           box.append(el('div', { class: 'field' }, el('label', {}, label), input));
         }
+        const fileInfo = el('span', { class: 'muted' }, item.attachment ? `Прикреплено: ${item.attachment.split('/').pop()}` : 'Файл не выбран');
+        const picker = el('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp,video/mp4,video/webm,application/pdf' });
+        picker.addEventListener('change', async () => {
+          const selected = picker.files[0]; if (!selected) return;
+          if (selected.size > 25 * 1024 * 1024) { alert('Файл больше 25 МБ.'); return; }
+          picker.disabled = true; fileInfo.textContent = 'Загрузка файла…';
+          try {
+            const result = await fetch('/api/news-upload', { method: 'POST', headers: { 'Content-Type': selected.type || 'application/octet-stream' }, body: selected });
+            const json = await result.json(); if (!result.ok) throw new Error(json.error || `Ошибка ${result.status}`);
+            item.attachment = json.path; markDirty('news'); fileInfo.textContent = `Прикреплено: ${selected.name}`;
+          } catch (err) { fileInfo.textContent = item.attachment ? `Прикреплено: ${item.attachment.split('/').pop()}` : 'Файл не выбран'; alert('Не удалось загрузить файл: ' + err.message); }
+          finally { picker.disabled = false; picker.value = ''; }
+        });
+        const remove = el('button', { type: 'button', class: 'ghost', onclick: () => { item.attachment = ''; fileInfo.textContent = 'Файл не выбран'; markDirty('news'); } }, 'Убрать вложение');
+        box.append(el('div', { class: 'field full' }, el('label', {}, 'Фото, видео или PDF (один файл; видео и PDF до 25 МБ, фото до 2 МБ)'), picker, fileInfo, remove));
         const published = el('input', { type: 'checkbox' }); published.checked = item.published;
         published.addEventListener('change', () => { item.published = published.checked; markDirty('news'); });
         box.append(el('label', {}, published, ' Опубликовать запись'), el('button', { type: 'button', class: 'ghost', onclick: () => { if (confirm('Удалить эту запись?')) { state.work.news.items.splice(index, 1); markDirty('news'); render(); } } }, 'Удалить запись'));
         card.append(box);
       });
+      host.append(card); return;
+    }
+    if (file === 'saga' && !state.rawMode) {
+      // Панель, которая выезжает справа по клику на пергамент «Не пролистывай меня» над лампой
+      const saga = state.work.saga;
+      const dirty = () => markDirty('saga');
+      const input = (obj, key, label, rows = 0, type = 'text') => {
+        const node = rows ? el('textarea', { rows: String(rows) }) : el('input', { type });
+        node.value = obj[key] || '';
+        node.addEventListener('input', () => { obj[key] = node.value; dirty(); });
+        return el('div', { class: 'field full' }, el('label', {}, label), node);
+      };
+      const card = el('div', { class: 'file-card' }, el('h2', {}, 'Сага на стене — панель справа'),
+        el('p', { class: 'muted' }, 'Эта панель открывается по клику на пергамент «Не пролистывай меня» над лампой. Добавляйте блоки с текстом, списком, фото или видео. Абзацы в тексте разделяйте пустой строкой. Затем «Сохранить черновик» и «Опубликовать».'));
+      const head = el('div', { class: 'obj' }, el('div', { class: 'obj-key' }, 'Шапка панели'));
+      head.append(input(saga, 'tag', 'Надпись в шапке'), input(saga, 'status', 'Зелёная строка над заголовком (можно оставить пустой)'), input(saga, 'title', 'Заголовок'), input(saga, 'lead', 'Подзаголовок', 3));
+      card.append(head);
+      card.append(el('button', { type: 'button', onclick: () => { saga.blocks.push({ heading: '', text: '', list: [], media: '', mediaAlt: '' }); dirty(); render(); } }, '+ Добавить блок'));
+      saga.blocks.forEach((block, index) => {
+        block.list = block.list || []; block.media = block.media || ''; block.mediaAlt = block.mediaAlt || '';
+        const box = el('div', { class: 'obj' }, el('div', { class: 'obj-key' }, `Блок ${index + 1}`));
+        box.append(input(block, 'heading', 'Заголовок блока'), input(block, 'text', 'Текст (абзацы — через пустую строку)', 5));
+        const list = el('textarea', { rows: '4' }); list.value = block.list.join('\n');
+        list.addEventListener('input', () => { block.list = list.value.split('\n').map((s) => s.trim()).filter(Boolean); dirty(); });
+        box.append(el('div', { class: 'field full' }, el('label', {}, 'Нумерованный список (каждый пункт с новой строки, можно оставить пустым)'), list));
+        const info = el('span', { class: 'muted' }, block.media ? `Прикреплено: ${block.media.split('/').pop()}` : 'Файл не выбран');
+        const preview = el('div', {});
+        const showPreview = () => { preview.textContent = ''; if (block.media && /\.(png|jpg|webp)$/.test(block.media)) preview.append(el('img', { src: block.media, alt: '', style: 'max-width:220px;max-height:160px;display:block;margin-top:8px;border-radius:4px' })); };
+        showPreview();
+        const picker = el('input', { type: 'file', accept: 'image/png,image/jpeg,image/webp,video/mp4,video/webm' });
+        picker.addEventListener('change', async () => {
+          const selected = picker.files[0]; if (!selected) return;
+          const isImage = /^image\//.test(selected.type);
+          if (selected.size > (isImage ? 2 : 25) * 1024 * 1024) { alert(isImage ? 'Фото больше 2 МБ.' : 'Видео больше 25 МБ.'); return; }
+          picker.disabled = true; info.textContent = 'Загрузка файла…';
+          try {
+            const result = await fetch('/api/news-upload', { method: 'POST', headers: { 'Content-Type': selected.type || 'application/octet-stream' }, body: selected });
+            const json = await result.json(); if (!result.ok) throw new Error(json.error || `Ошибка ${result.status}`);
+            if (!/\.(png|jpg|webp|mp4|webm)$/.test(json.path)) throw new Error('в саге можно показывать только фото и видео');
+            block.media = json.path; dirty(); info.textContent = `Прикреплено: ${selected.name}`; showPreview();
+          } catch (err) { info.textContent = block.media ? `Прикреплено: ${block.media.split('/').pop()}` : 'Файл не выбран'; alert('Не удалось загрузить файл: ' + err.message); }
+          finally { picker.disabled = false; picker.value = ''; }
+        });
+        const remove = el('button', { type: 'button', class: 'ghost', onclick: () => { block.media = ''; info.textContent = 'Файл не выбран'; showPreview(); dirty(); } }, 'Убрать файл');
+        box.append(el('div', { class: 'field full' }, el('label', {}, 'Фото или видео (фото PNG/JPEG/WebP до 2 МБ, видео MP4/WebM до 25 МБ)'), picker, info, remove, preview));
+        box.append(input(block, 'mediaAlt', 'Описание картинки для незрячих (необязательно)'));
+        const move = (d) => { const j = index + d; if (j < 0 || j >= saga.blocks.length) return; [saga.blocks[index], saga.blocks[j]] = [saga.blocks[j], saga.blocks[index]]; dirty(); render(); };
+        box.append(el('button', { type: 'button', class: 'ghost', onclick: () => move(-1) }, '↑ Выше'), el('button', { type: 'button', class: 'ghost', onclick: () => move(1) }, '↓ Ниже'),
+          el('button', { type: 'button', class: 'ghost', onclick: () => { if (confirm('Удалить этот блок?')) { saga.blocks.splice(index, 1); dirty(); render(); } } }, 'Удалить блок'));
+        card.append(box);
+      });
+      const cta = el('div', { class: 'obj' }, el('div', { class: 'obj-key' }, 'Кнопка внизу панели'));
+      cta.append(input(saga.cta, 'label', 'Текст кнопки'), input(saga.cta, 'url', 'Ссылка (только https://)', 0, 'url'));
+      card.append(cta);
       host.append(card); return;
     }
     const card = el('div', { class: 'file-card' },

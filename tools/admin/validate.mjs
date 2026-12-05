@@ -165,6 +165,19 @@ export function businessRules(name, data) {
       if (!item || typeof item !== 'object') return;
       if (typeof item.date === 'string' && (!/^\d{4}-\d{2}-\d{2}$/.test(item.date) || !Number.isFinite(Date.parse(item.date + 'T00:00:00Z')) || new Date(item.date + 'T00:00:00Z').toISOString().slice(0, 10) !== item.date)) errors.push({ path: `items[${i}].date`, message: 'укажите существующую дату в формате ГГГГ-ММ-ДД' });
       if (item.url && (typeof item.url !== 'string' || !/^https:\/\//.test(item.url) || !LINK_RE.test(item.url))) errors.push({ path: `items[${i}].url`, message: 'нужна ссылка https:// или пустое поле' });
+      if (item.videoUrl && (typeof item.videoUrl !== 'string' || !/^https:\/\//.test(item.videoUrl) || !LINK_RE.test(item.videoUrl))) errors.push({ path: `items[${i}].videoUrl`, message: 'нужна ссылка https:// или пустое поле' });
+      if (item.attachment && (typeof item.attachment !== 'string' || !/^\/news-media\/[a-z0-9][a-z0-9._-]*\.(png|jpg|webp|mp4|webm|pdf)$/.test(item.attachment) || !fs.existsSync(path.join(p.publicDir, item.attachment)))) errors.push({ path: `items[${i}].attachment`, message: 'выберите загруженный файл новости' });
+    });
+  }
+
+  // Панель саги (пергамент на стене): кнопка — только https, графика — только загруженные через админку файлы
+  if (name === 'saga' && data && typeof data === 'object') {
+    const url = data.cta?.url;
+    if (typeof url === 'string' && (!/^https:\/\//.test(url) || !LINK_RE.test(url))) errors.push({ path: 'cta.url', message: 'нужна ссылка https://' });
+    (Array.isArray(data.blocks) ? data.blocks : []).forEach((b, i) => {
+      if (!b || typeof b !== 'object') return;
+      if (!b.heading && !b.text && !(b.list || []).length && !b.media) errors.push({ path: `blocks[${i}]`, message: 'пустой блок: добавьте заголовок, текст, список или файл' });
+      if (b.media && (typeof b.media !== 'string' || !/^\/(news-media|previews)\/[a-z0-9][a-z0-9._-]*\.(png|jpg|webp|mp4|webm)$/.test(b.media) || !fs.existsSync(path.join(p.publicDir, b.media)))) errors.push({ path: `blocks[${i}].media`, message: 'файл не найден: загрузите фото или видео через админку' });
     });
   }
 
@@ -212,7 +225,7 @@ export function businessRules(name, data) {
       }
       warnTrim(`${at}.label`, s.label);
     });
-    for (const must of ['telegram', 'email']) {
+    for (const must of ['telegram', 'vk']) {
       if (!seen.has(must)) errors.push({ path: 'socials', message: `нельзя удалять «${must}»: эта ссылка используется в кнопках разделов` });
     }
   }
