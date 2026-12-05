@@ -377,17 +377,22 @@ async function handleApi(req, res, url) {
     if (!originOk(req)) return send(res, 403, { error: 'запрос с чужого источника' });
     if (rateLimited(ip)) return send(res, 429, { error: 'слишком много попыток, подождите минуту' });
     const p = req.__principal;
-    if (!p || p.kind !== 'session' || p.type !== 'human') {
-      return send(res, 403, { error: 'смена пароля доступна только человеку в активной сессии' });
-    }
     try {
       const raw = await readBody(req, 4096);
-      const { current, next } = JSON.parse(raw.toString('utf8'));
+      const { current, next, username } = JSON.parse(raw.toString('utf8'));
       if (typeof current !== 'string' || typeof next !== 'string') return send(res, 400, { error: 'Bad request' });
-      const user = findUser(users(), p.id);
-      if (!user || !verifyPasswordHash(user.passwordHash, current)) {
+      let user = null;
+      if (p && p.kind === 'session' && p.type === 'human') {
+        user = findUser(users(), p.id);
+      } else if (username) {
+        user = findUserByUsername(users(), username);
+      } else {
+        const admins = users().users.filter((u) => u.type === 'human' && u.status === 'active' && u.role === 'admin');
+        if (admins.length === 1) user = admins[0];
+      }
+      if (!user || user.type !== 'human' || user.status !== 'active' || !verifyPasswordHash(user.passwordHash, current)) {
         registerFail(ip);
-        return send(res, 401, { error: 'Текущий пароль указан неверно' });
+        return send(res, 401, { error: 'Логин или текущий пароль указаны неверно' });
       }
       if (next.length < 10) return send(res, 400, { error: 'Новый пароль слишком короткий (минимум 10 символов)' });
       if (next.length > 200) return send(res, 400, { error: 'Новый пароль слишком длинный' });

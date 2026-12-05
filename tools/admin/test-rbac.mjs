@@ -158,6 +158,13 @@ try {
   const newLogin = await request('POST', '/api/login', { body: { username: ADMIN_USER, password: 'new-admin-password-456' } });
   check('новый пароль работает → 200', newLogin.status === 200 && !!newLogin.cookie);
 
+  const gateChange = await request('POST', '/api/change-password', {
+    body: { username: ADMIN_USER, current: 'new-admin-password-456', next: 'new-admin-password-789' },
+  });
+  check('смена пароля с экрана входа по логину → 200', gateChange.status === 200, JSON.stringify(gateChange.body));
+  const gateLogin = await request('POST', '/api/login', { body: { username: ADMIN_USER, password: 'new-admin-password-789' } });
+  check('пароль после смены с экрана входа работает → 200', gateLogin.status === 200 && !!gateLogin.cookie);
+
   const st = fs.statSync(path.join(tmp, 'users.json'));
   check('users.json создан с правами 0600', (st.mode & 0o777) === 0o600, (st.mode & 0o777).toString(8));
 
